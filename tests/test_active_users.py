@@ -42,7 +42,7 @@ class TestQueryBuilding:
         assert ">= now()" not in sql
         # Same mailability filters as the active list.
         for clause in ("a.domain IS NULL", "u.confirmed_at IS NOT NULL", "u.disabled = false",
-                       "a.suspended_at IS NULL", "a.memorial = false"):
+                       "a.suspended_at IS NULL", "a.requested_deletion_at IS NULL", "a.memorial = false"):
             assert clause in sql
 
     def test_unknown_mode_falls_back_to_active(self):
