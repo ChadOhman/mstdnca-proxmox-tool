@@ -69,7 +69,7 @@ def build_active_users_query(days, mode=MODE_ACTIVE):
     sign-in is older than ``days`` days, or that never signed in.
 
     Excludes remote accounts, unconfirmed/unapproved sign-ups, disabled logins,
-    suspended accounts and memorialised accounts. The result is a single JSON
+    suspended or deleted accounts and memorialised accounts. The result is a single JSON
     array (json_agg may wrap it over several lines) so emails containing ``|``
     or other separators can't corrupt the row split.
     """
@@ -90,6 +90,7 @@ def build_active_users_query(days, mode=MODE_ACTIVE):
         "AND u.approved = true "
         "AND u.disabled = false "
         "AND a.suspended_at IS NULL "
+        "AND a.requested_deletion_at IS NULL "
         "AND a.memorial = false"
         ") r"
     )
