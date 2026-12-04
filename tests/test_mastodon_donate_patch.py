@@ -118,7 +118,9 @@ class TestVendoredPatchFile:
         assert len(files) == 6
         assert all("/features/navigation_panel/" in f for f in files)
         assert {f.split("/")[2] for f in files} == {"flavours", "mastodon"}  # glitch + vanilla flavour
-        assert "https://donate.mstdn.ca" in text
+        # Every link the patch adds (one per file) points at the donation site and nowhere else.
+        added_links = re.findall(r"^\+.*href='([^']+)'", text, flags=re.MULTILINE)
+        assert added_links == ["https://donate.mstdn.ca"] * 6
 
     def test_payload_is_lf_only_base64_of_the_patch(self):
         decoded = base64.b64decode(mp._load_patch_b64())
