@@ -314,6 +314,13 @@
                         </button>
                     </form>
                     {% endif %}
+                    {% if settings.guest_id %}
+                    <button type="button" class="btn btn-outline-danger" id="donatePatchBtn"
+                            onclick="startDonatePatch()"
+                            title="Apply the Donate link patch to the Mastodon checkout, rebuild the assets and restart mastodon-web">
+                        <i class="bi bi-heart"></i> Apply Donate Link
+                    </button>
+                    {% endif %}
                     {% if settings.guest_id and settings.db_guest_id %}
                     <button type="button" class="btn btn-outline-secondary" id="preflightBtn"
                             onclick="startPreflight()">
@@ -391,10 +398,12 @@
                         <code>{{ _app_guest2.name }}</code>{% endif %},
                         <code>{{ _db_guest.name if _db_guest else '(DB guest not set)' }}</code>
                     </li>
+                    <li>Remove the Donate link patch <small class="text-muted">(only if it is applied)</small></li>
                     <li><code>git stash</code> on <code>{{ _app_guest.name if _app_guest else 'app guest' }}</code></li>
                     <li>Swap <code>.env.production</code> to direct PostgreSQL (<code>{{ _db_guest.name if _db_guest else 'DB guest' }}</code>)</li>
                     <li><code>git pull{% if settings.branch %} origin {{ settings.branch }}{% endif %}</code></li>
                     <li><code>git stash pop</code></li>
+                    <li>Reapply the Donate link patch <small class="text-muted">(if it was removed; skipped with a warning if it no longer fits)</small></li>
                     <li><code>bundle install</code></li>
                     <li><code>yarn install --frozen-lockfile</code></li>
                     <li>Pre-deployment DB migrations (<code>SKIP_POST_DEPLOYMENT_MIGRATIONS=true</code>)</li>
@@ -433,6 +442,30 @@
       </div>
       <div class="modal-footer">
         <span id="followSpinner" class="spinner-border spinner-border-sm text-secondary me-auto" role="status"></span>
+        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Live output modal for "Apply Donate Link" -->
+<div class="modal fade" id="donatePatchModal" tabindex="-1" aria-hidden="true">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">
+          <i class="bi bi-heart"></i>
+          Donate link patch
+          <span id="donatePatchBadge" class="ms-1"></span>
+        </h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+      </div>
+      <div class="modal-body">
+        <pre id="donatePatchLog" class="bg-dark text-light p-2 rounded small mb-0"
+             style="max-height:55vh; overflow:auto; white-space:pre-wrap;">Starting…</pre>
+      </div>
+      <div class="modal-footer">
+        <span id="donatePatchSpinner" class="spinner-border spinner-border-sm text-secondary me-auto" role="status"></span>
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
       </div>
     </div>
@@ -715,6 +748,89 @@ function startFollow(e) {
             spinnerEl.style.display = 'none';
         });
     return false;
+}
+
+// ── "Apply Donate Link" live modal ────────────────────────────────────────
+let _donatePatchPoll = null;
+
+function _setDonatePatchRunning(running) {
+    const btn = document.getElementById('donatePatchBtn');
+    if (btn) btn.disabled = running;
+    document.getElementById('donatePatchSpinner').style.display = running ? '' : 'none';
+}
+
+function _pollDonatePatch() {
+    const logEl = document.getElementById('donatePatchLog');
+    const badgeEl = document.getElementById('donatePatchBadge');
+    if (_donatePatchPoll) clearInterval(_donatePatchPoll);
+    _donatePatchPoll = setInterval(function() {
+        fetch('/mastodon/donate-patch/status')
+            .then(function(r) { return r.json(); })
+            .then(function(s) {
+                const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 24;
+                logEl.textContent = s.log || '(no output yet)';
+                if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+                if (!s.running) {
+                    clearInterval(_donatePatchPoll); _donatePatchPoll = null;
+                    _setDonatePatchRunning(false);
+                    badgeEl.innerHTML = s.success
+                        ? '<span class="badge bg-success">Done</span>'
+                        : '<span class="badge bg-danger">Failed</span>';
+                }
+            })
+            .catch(function() {});
+    }, 1500);
+}
+
+function _showDonatePatchModal() {
+    document.getElementById('donatePatchBadge').innerHTML = '';
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('donatePatchModal')).show();
+}
+
+function startDonatePatch() {
+    const hasGuest2 = {{ 'true' if settings.guest_id_2 else 'false' }};
+    if (!confirm('Apply the Donate link patch to the Mastodon checkout'
+                 + (hasGuest2 ? ' on both app guests' : '') + '?\n\n'
+                 + 'This rebuilds the assets (several minutes) and restarts mastodon-web. '
+                 + 'If the patch is already applied, nothing is changed.')) {
+        return;
+    }
+    const logEl = document.getElementById('donatePatchLog');
+    const badgeEl = document.getElementById('donatePatchBadge');
+    logEl.textContent = 'Starting…';
+    _showDonatePatchModal();
+    _setDonatePatchRunning(true);
+
+    fetch('/mastodon/donate-patch', { method: 'POST' })
+        .then(function(r) { return r.json().then(function(j) { return { ok: r.ok, j: j }; }); })
+        .then(function(res) {
+            if (!res.ok || res.j.error) {
+                logEl.textContent = 'Error: ' + (res.j.error || 'failed to start');
+                _setDonatePatchRunning(false);
+                badgeEl.innerHTML = '<span class="badge bg-danger">Failed</span>';
+                return;
+            }
+            _pollDonatePatch();
+        })
+        .catch(function(err) {
+            logEl.textContent = 'Error: ' + err;
+            _setDonatePatchRunning(false);
+        });
+}
+
+// On page load: reattach to a patch run that is still going.
+if (document.getElementById('donatePatchBtn')) {
+    fetch('/mastodon/donate-patch/status')
+        .then(function(r) { return r.json(); })
+        .then(function(s) {
+            if (s.running) {
+                document.getElementById('donatePatchLog').textContent = s.log || 'Starting…';
+                _showDonatePatchModal();
+                _setDonatePatchRunning(true);
+                _pollDonatePatch();
+            }
+        })
+        .catch(function() {});
 }
 </script>
 {% endblock %}

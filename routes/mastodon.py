@@ -26,6 +26,7 @@ from models import Guest, Setting, db
 _upgrade_job = JobTracker()
 _preflight_job = JobTracker()
 _follow_job = JobTracker()
+_donate_patch_job = JobTracker()
 
 logger = logging.getLogger(__name__)
 
@@ -474,6 +475,75 @@ def detect_versions():
         flash(f"Detected: {', '.join(detected)}", "success")
 
     return redirect(url_for("mastodon.upgrade_page"))
+
+
+@bp.route("/donate-patch/status")
+def donate_patch_status():
+    return jsonify({
+        "running": _donate_patch_job["running"],
+        "success": _donate_patch_job["success"],
+        "log": "\n".join(_donate_patch_job["log"]),
+    })
+
+
+@bp.route("/donate-patch", methods=["POST"])
+def donate_patch():
+    """Start a background job that applies the Donate link patch to the Mastodon checkout.
+
+    Applies apps/patches/mastodon-donate-link.patch on the app guest(s), rebuilds
+    the assets and restarts mastodon-web (see apps/mastodon_patch.py).  The log is
+    polled from /donate-patch/status.  Returns JSON {"started": true} or an error.
+    """
+    from flask import current_app
+    from flask_login import current_user
+
+    from apps.mastodon_patch import run_mastodon_donate_patch
+    from apps.utils import acquire_upgrade_lock, release_upgrade_lock
+
+    if not Setting.get("mastodon_guest_id", ""):
+        return jsonify({"error": "Mastodon app guest not configured."}), 400
+
+    # Shares the upgrade lock: both rewrite the checkout and run the asset
+    # build, so a patch run and an upgrade (manual or scheduled) must not overlap.
+    if not acquire_upgrade_lock("mastodon"):
+        return jsonify({"error": "A Mastodon upgrade or patch run is already in progress."}), 409
+
+    _donate_patch_job.update({"running": True, "success": None, "log": []})
+
+    def _cb(msg):
+        _donate_patch_job["log"].append(msg)
+
+    _app = current_app._get_current_object()
+    # The job outlives the request, so capture who started it for the audit entry.
+    started_by = current_user.username
+
+    def _bg():
+        ok = False
+        try:
+            with _app.app_context():
+                ok, _ = run_mastodon_donate_patch(log_callback=_cb)
+        except Exception as e:
+            _cb(f"FATAL ERROR: {e}")
+            ok = False
+        finally:
+            _donate_patch_job["running"] = False
+            _donate_patch_job["success"] = ok
+            release_upgrade_lock("mastodon")
+        try:
+            with _app.app_context():
+                log_action("mastodon_donate_patch", "settings", resource_name="mastodon",
+                           details={"ok": ok, "started_by": started_by}, actor=started_by)
+                db.session.commit()
+        except Exception:
+            logger.warning("Could not write the audit entry for the Donate link patch run")
+
+    try:
+        import gevent as _gevent
+        _gevent.spawn(_bg)
+    except ImportError:
+        _threading.Thread(target=_bg, daemon=True).start()
+
+    return jsonify({"started": True})
 
 
 def _follow_admin_denied():

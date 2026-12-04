@@ -1,2 +1,4 @@
 # Byte-exact test fixtures must never be line-ending converted on checkout.
 tests/fixtures/redis_scripts_baseline/*.bin binary
+# Patches are fed to `git apply` on Linux guests: keep LF and never touch whitespace.
+apps/patches/*.patch text eol=lf -whitespace
