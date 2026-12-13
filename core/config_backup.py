@@ -170,10 +170,11 @@ def build_export():
     leaking it — this also covers Fernet ciphertext, which is treated as a
     secret even when the key name doesn't look secret-shaped.
     """
-    hosts = [
-        _model_to_dict(h, _HOST_FIELDS)
-        for h in ProxmoxHost.query.order_by(ProxmoxHost.name).all()
-    ]
+    hosts = []
+    for h in ProxmoxHost.query.order_by(ProxmoxHost.name).all():
+        row = _model_to_dict(h, _HOST_FIELDS)
+        row["tags"] = [t.name for t in h.tags]
+        hosts.append(row)
 
     tags = [
         {"name": t.name, "color": t.color,
@@ -210,6 +211,15 @@ def build_export():
         "roles": roles,
         "settings": settings,
     }
+
+
+def _apply_host_tags(host, item):
+    """Set a host's tags from an import row; a row without "tags" changes nothing."""
+    tag_names = item.get("tags")
+    if not isinstance(tag_names, list):
+        return
+    names = [t for t in tag_names if isinstance(t, str)]
+    host.tags = Tag.query.filter(Tag.name.in_(names)).all() if names else []
 
 
 def _require(cond, msg):
@@ -315,9 +325,14 @@ def apply_import(doc, import_roles=False, import_hosts=False):
             for field in _HOST_FIELDS:
                 if field in item and field in valid_host_cols:
                     setattr(host, field, item[field])
+            _apply_host_tags(host, item)
             db.session.flush()
             counts["hosts"] += 1
             continue
+
+        # Tags are not connection fields, so they are restored even when the
+        # host's connection details are left alone (the same as guest tags).
+        _apply_host_tags(host, item)
 
         if not import_hosts:
             skipped_hosts.append(name)
