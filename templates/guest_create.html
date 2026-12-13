@@ -1,0 +1,400 @@
+{% extends "base.html" %}
+{% block title %}Create Guest - Mastodon Canada Administration Tool{% endblock %}
+
+{% macro checked(name) %}{% if values.get(name) %}checked{% endif %}{% endmacro %}
+{% macro size_gib(bytes) %}{{ '%.0f'|format(bytes / 1073741824) }} GiB{% endmacro %}
+
+{% block content %}
+{% set is_ct = values.get('guest_type', 'ct') != 'vm' %}
+<nav aria-label="breadcrumb" class="mb-3">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="/guests">Guests</a></li>
+        <li class="breadcrumb-item active">Create</li>
+    </ol>
+</nav>
+
+<h2 class="mb-4"><i class="bi bi-plus-square"></i> Create Guest</h2>
+
+<form method="post" action="/guests/create" id="createGuestForm" autocomplete="off">
+<div class="row g-4">
+    <div class="col-lg-8">
+
+        <div class="card bg-dark mb-4">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-hdd-rack"></i> Where and what</h5></div>
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <label class="form-label" for="hostSelect">Proxmox host</label>
+                        <select class="form-select" name="host_id" id="hostSelect">
+                            {% for h in hosts %}
+                            <option value="{{ h.id }}" {% if h.id == host.id %}selected{% endif %}>{{ h.name }}</option>
+                            {% endfor %}
+                        </select>
+                        <div class="form-text">
+                            {% if options %}Creates on node <code>{{ options.node }}</code>.{% endif %}
+                            Changing the host reloads this form with that host's storage and networks.
+                        </div>
+                    </div>
+                    <div class="col-md-6">
+                        <span class="form-label d-block" id="guestTypeLabel">Type</span>
+                        <div class="btn-group w-100" role="group" aria-labelledby="guestTypeLabel">
+                            <input type="radio" class="btn-check" name="guest_type" id="typeCt" value="ct" {% if is_ct %}checked{% endif %}>
+                            <label class="btn btn-outline-success" for="typeCt"><i class="bi bi-box"></i> Container (CT)</label>
+                            <input type="radio" class="btn-check" name="guest_type" id="typeVm" value="vm" {% if not is_ct %}checked{% endif %}>
+                            <label class="btn btn-outline-primary" for="typeVm"><i class="bi bi-pc-display"></i> Virtual Machine (VM)</label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        {% if options_error %}
+        <div class="alert alert-danger" role="alert">
+            <i class="bi bi-exclamation-triangle"></i> {{ options_error }}
+        </div>
+        {% endif %}
+
+        {% if options %}
+        <div class="card bg-dark mb-4">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-card-heading"></i> General</h5></div>
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label" for="vmid">VMID</label>
+                        <input type="number" class="form-control" name="vmid" id="vmid" required min="100" max="999999999" value="{{ values.get('vmid', '') }}">
+                        <div class="form-text">Pre-filled with the next free ID.</div>
+                    </div>
+                    <div class="col-md-8">
+                        <label class="form-label" for="name"><span class="ct-only">Hostname</span><span class="vm-only">Name</span></label>
+                        <input type="text" class="form-control" name="name" id="name" required maxlength="128"
+                               pattern="[A-Za-z0-9]([A-Za-z0-9.\-]*[A-Za-z0-9])?" placeholder="e.g. web-01" value="{{ values.get('name', '') }}">
+                        <div class="form-text">Letters, digits, hyphens and dots.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card bg-dark mb-4 ct-only">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-archive"></i> Template</h5></div>
+            <div class="card-body">
+                <label class="form-label" for="template">Container template</label>
+                <select class="form-select" name="template" id="template" required>
+                    {% for t in options.templates %}
+                    <option value="{{ t.volid }}" {% if values.get('template') == t.volid %}selected{% endif %}>{{ t.volid }}</option>
+                    {% endfor %}
+                </select>
+                {% if not options.templates %}
+                <div class="form-text text-warning">
+                    No container templates found on <code>{{ options.node }}</code>. Download one in Proxmox
+                    (storage &rarr; CT Templates &rarr; Templates) and reload this page.
+                </div>
+                {% endif %}
+            </div>
+        </div>
+
+        <div class="card bg-dark mb-4 vm-only">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-disc"></i> Operating system</h5></div>
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-md-8">
+                        <label class="form-label" for="iso">Installer ISO</label>
+                        <select class="form-select" name="iso" id="iso">
+                            <option value="">No media</option>
+                            {% for i in options.isos %}
+                            <option value="{{ i.volid }}" {% if values.get('iso') == i.volid %}selected{% endif %}>{{ i.volid }}</option>
+                            {% endfor %}
+                        </select>
+                        <div class="form-text">Attached as a CD-ROM; install the OS from the Proxmox console.</div>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="ostype">OS type</label>
+                        <select class="form-select" name="ostype" id="ostype">
+                            {% for key, label in os_types.items() %}
+                            <option value="{{ key }}" {% if values.get('ostype') == key %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="bios">Firmware</label>
+                        <select class="form-select" name="bios" id="bios">
+                            {% for key, label in bios_types.items() %}
+                            <option value="{{ key }}" {% if values.get('bios') == key %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                        <div class="form-text">UEFI adds an EFI disk and the q35 machine type.</div>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="cpu">CPU type</label>
+                        <select class="form-select" name="cpu" id="cpu">
+                            {% for c in cpu_types %}
+                            <option value="{{ c }}" {% if values.get('cpu') == c %}selected{% endif %}>{{ c }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="col-md-4 d-flex flex-column justify-content-end">
+                        <div class="form-check">
+                            <input type="checkbox" class="form-check-input" name="agent" id="agent" {{ checked('agent') }}>
+                            <label class="form-check-label" for="agent">QEMU guest agent</label>
+                        </div>
+                        <div class="form-check">
+                            <input type="checkbox" class="form-check-input" name="tpm" id="tpm" {{ checked('tpm') }}>
+                            <label class="form-check-label" for="tpm">TPM 2.0 (Windows 11)</label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card bg-dark mb-4">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-cpu"></i> Resources</h5></div>
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-md-3">
+                        <label class="form-label" for="cores">CPU cores</label>
+                        <input type="number" class="form-control" name="cores" id="cores" required min="1" max="256" value="{{ values.get('cores', '') }}">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label" for="memory">Memory (MiB)</label>
+                        <input type="number" class="form-control" name="memory" id="memory" required min="16" step="1" value="{{ values.get('memory', '') }}"
+                               data-ct-default="{{ type_defaults.ct.memory }}" data-vm-default="{{ type_defaults.vm.memory }}">
+                    </div>
+                    <div class="col-md-3 ct-only">
+                        <label class="form-label" for="swap">Swap (MiB)</label>
+                        <input type="number" class="form-control" name="swap" id="swap" required min="0" step="1" value="{{ values.get('swap', '') }}">
+                    </div>
+                    <div class="col-md-3">
+                        <label class="form-label" for="disk_size">Disk (GiB)</label>
+                        <input type="number" class="form-control" name="disk_size" id="disk_size" required min="1" max="65536" value="{{ values.get('disk_size', '') }}"
+                               data-ct-default="{{ type_defaults.ct.disk_size }}" data-vm-default="{{ type_defaults.vm.disk_size }}">
+                    </div>
+                    <div class="col-md-6 ct-only">
+                        <label class="form-label" for="ct_storage">Root disk storage</label>
+                        <select class="form-select" name="ct_storage" id="ct_storage" required>
+                            {% for s in options.ct_storages %}
+                            <option value="{{ s.name }}" {% if values.get('ct_storage') == s.name %}selected{% endif %}>{{ s.name }} ({{ s.type }}{% if s.avail %}, {{ size_gib(s.avail) }} free{% endif %})</option>
+                            {% endfor %}
+                        </select>
+                        {% if not options.ct_storages %}
+                        <div class="form-text text-warning">No storage on this node accepts container disks.</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-md-6 vm-only">
+                        <label class="form-label" for="vm_storage">Disk storage</label>
+                        <select class="form-select" name="vm_storage" id="vm_storage" required>
+                            {% for s in options.vm_storages %}
+                            <option value="{{ s.name }}" {% if values.get('vm_storage') == s.name %}selected{% endif %}>{{ s.name }} ({{ s.type }}{% if s.avail %}, {{ size_gib(s.avail) }} free{% endif %})</option>
+                            {% endfor %}
+                        </select>
+                        {% if not options.vm_storages %}
+                        <div class="form-text text-warning">No storage on this node accepts VM disk images.</div>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card bg-dark mb-4">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-ethernet"></i> Network</h5></div>
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label" for="bridge">Bridge</label>
+                        {% if options.bridges %}
+                        <select class="form-select" name="bridge" id="bridge" required>
+                            {% for b in options.bridges %}
+                            <option value="{{ b }}" {% if values.get('bridge') == b %}selected{% endif %}>{{ b }}</option>
+                            {% endfor %}
+                        </select>
+                        {% else %}
+                        <input type="text" class="form-control" name="bridge" id="bridge" required maxlength="15" value="{{ values.get('bridge', 'vmbr0') }}">
+                        <div class="form-text">Proxmox would not list this node's bridges; enter the name.</div>
+                        {% endif %}
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label" for="vlan">VLAN tag</label>
+                        <input type="number" class="form-control" name="vlan" id="vlan" min="1" max="4094" placeholder="none" value="{{ values.get('vlan', '') }}">
+                    </div>
+                    <div class="col-md-6 ct-only">
+                        <label class="form-label" for="ip_mode">IPv4</label>
+                        <select class="form-select" name="ip_mode" id="ip_mode">
+                            <option value="dhcp" {% if values.get('ip_mode') != 'static' %}selected{% endif %}>DHCP</option>
+                            <option value="static" {% if values.get('ip_mode') == 'static' %}selected{% endif %}>Static</option>
+                        </select>
+                    </div>
+                    <div class="col-md-6 ct-only static-only">
+                        <label class="form-label" for="ip_address">Address (CIDR)</label>
+                        <input type="text" class="form-control" name="ip_address" id="ip_address" required placeholder="e.g. 10.0.0.50/24" value="{{ values.get('ip_address', '') }}">
+                    </div>
+                    <div class="col-md-6 ct-only static-only">
+                        <label class="form-label" for="gateway">Gateway</label>
+                        <input type="text" class="form-control" name="gateway" id="gateway" placeholder="e.g. 10.0.0.1" value="{{ values.get('gateway', '') }}">
+                    </div>
+                </div>
+                <div class="form-text vm-only mt-2">A VM takes its address from its own operating system once installed.</div>
+            </div>
+        </div>
+
+        <div class="card bg-dark mb-4 ct-only">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-key"></i> Root access</h5></div>
+            <div class="card-body">
+                <div class="row g-3">
+                    <div class="col-md-6">
+                        <label class="form-label" for="password">Root password</label>
+                        <input type="password" class="form-control" name="password" id="password" minlength="5" maxlength="128" autocomplete="new-password">
+                        <div class="form-text">Optional. Sent to Proxmox only; this tool does not keep it.</div>
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="password_confirm">Confirm password</label>
+                        <input type="password" class="form-control" name="password_confirm" id="password_confirm" maxlength="128" autocomplete="new-password">
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label" for="ssh_public_keys">SSH public keys</label>
+                        <textarea class="form-control font-monospace" name="ssh_public_keys" id="ssh_public_keys" rows="3" placeholder="ssh-ed25519 AAAA... you@example">{{ values.get('ssh_public_keys', '') }}</textarea>
+                        <div class="form-text">Optional, one per line. Installed for root.</div>
+                    </div>
+                    <div class="col-12">
+                        <div class="form-check">
+                            <input type="checkbox" class="form-check-input" name="unprivileged" id="unprivileged" {{ checked('unprivileged') }}>
+                            <label class="form-check-label" for="unprivileged">Unprivileged container</label>
+                        </div>
+                        <div class="form-check">
+                            <input type="checkbox" class="form-check-input" name="nesting" id="nesting" {{ checked('nesting') }}>
+                            <label class="form-check-label" for="nesting">Nesting (needed by systemd in recent templates, and by Docker)</label>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        {% endif %}
+    </div>
+
+    <div class="col-lg-4">
+        {% if options %}
+        <div class="card bg-dark mb-4">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-sliders"></i> In this tool</h5></div>
+            <div class="card-body">
+                <div class="mb-3">
+                    <span class="form-label d-block" id="tagsLabel">Tags</span>
+                    {% if tags %}
+                    <div role="group" aria-labelledby="tagsLabel">
+                        {% for tag in tags %}
+                        <div class="form-check form-check-inline">
+                            <input type="checkbox" class="form-check-input" name="tag_ids" id="tag{{ tag.id }}" value="{{ tag.id }}" {% if tag.id|string in selected_tag_ids %}checked{% endif %}>
+                            <label class="form-check-label" for="tag{{ tag.id }}">{{ tag.name }}{% if tag.id in user_tag_ids %} <i class="bi bi-person-check text-info" title="One of your tags"></i>{% endif %}</label>
+                        </div>
+                        {% endfor %}
+                    </div>
+                    {% else %}
+                    <p class="text-muted mb-0">No tags defined yet.</p>
+                    {% endif %}
+                    <div class="form-text">
+                        Set on the guest in Proxmox too.
+                        {% if not current_user.is_admin %}Pick at least one of your own tags, or you will not be able to see the new guest.{% endif %}
+                    </div>
+                </div>
+                <div class="mb-3">
+                    <label class="form-label" for="credential_id">SSH credential</label>
+                    <select class="form-select" name="credential_id" id="credential_id">
+                        <option value="">Use default</option>
+                        {% for cred in credentials %}
+                        <option value="{{ cred.id }}" {% if values.get('credential_id') == cred.id|string %}selected{% endif %}>{{ cred.name }} ({{ cred.username }}, {{ cred.auth_type }})</option>
+                        {% endfor %}
+                    </select>
+                    <div class="form-text">What this tool uses to scan and update the guest.</div>
+                </div>
+                <div class="form-check ct-only">
+                    <input type="checkbox" class="form-check-input" name="authorize_credential" id="authorize_credential" {{ checked('authorize_credential') }}>
+                    <label class="form-check-label" for="authorize_credential">Authorize that credential's public key for root</label>
+                    <div class="form-text">Key-based credentials only. Lets this tool log in as soon as the container is up.</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card bg-dark mb-4">
+            <div class="card-header"><h5 class="mb-0"><i class="bi bi-power"></i> Startup</h5></div>
+            <div class="card-body">
+                <div class="form-check">
+                    <input type="checkbox" class="form-check-input" name="start" id="start" {{ checked('start') }}>
+                    <label class="form-check-label" for="start">Start after creation</label>
+                </div>
+                <div class="form-check">
+                    <input type="checkbox" class="form-check-input" name="onboot" id="onboot" {{ checked('onboot') }}>
+                    <label class="form-check-label" for="onboot">Start when the host boots</label>
+                </div>
+            </div>
+        </div>
+
+        <div class="d-grid gap-2">
+            <button type="submit" class="btn btn-success btn-lg" id="createBtn">
+                <i class="bi bi-plus-lg"></i> Create <span class="ct-only">Container</span><span class="vm-only">Virtual Machine</span>
+            </button>
+            <a href="/guests" class="btn btn-secondary">Cancel</a>
+        </div>
+        {% else %}
+        <a href="/guests" class="btn btn-secondary w-100">Back to Guests</a>
+        {% endif %}
+    </div>
+</div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function() {
+    const form = document.getElementById('createGuestForm');
+    const hostSelect = document.getElementById('hostSelect');
+    const ipMode = document.getElementById('ip_mode');
+
+    function currentType() {
+        return form.querySelector('input[name="guest_type"]:checked').value;
+    }
+
+    // Show one guest type's fields and disable the other's, so hidden required
+    // fields neither block the submit nor travel with it.
+    function setVisible(el, visible) {
+        el.hidden = !visible;
+        const fields = el.matches('input, select, textarea') ? [el] : el.querySelectorAll('input, select, textarea');
+        fields.forEach(function(field) { field.disabled = !visible; });
+    }
+
+    function refresh() {
+        const isCt = currentType() === 'ct';
+        const isStatic = isCt && ipMode && ipMode.value === 'static';
+        form.querySelectorAll('.ct-only').forEach(function(el) { setVisible(el, isCt); });
+        form.querySelectorAll('.vm-only').forEach(function(el) { setVisible(el, !isCt); });
+        form.querySelectorAll('.static-only').forEach(function(el) { setVisible(el, isStatic); });
+    }
+
+    // A container and a VM start from different sizes. Follow the type switch
+    // for memory and disk, but only while they still hold the other type's
+    // default: a number the user typed is never replaced.
+    function swapSizeDefaults() {
+        const now = currentType();
+        const before = now === 'ct' ? 'vm' : 'ct';
+        form.querySelectorAll('[data-ct-default]').forEach(function(field) {
+            if (field.value === field.dataset[before + 'Default']) {
+                field.value = field.dataset[now + 'Default'];
+            }
+        });
+    }
+
+    form.querySelectorAll('input[name="guest_type"]').forEach(function(radio) {
+        radio.addEventListener('change', function() { swapSizeDefaults(); refresh(); });
+    });
+    if (ipMode) ipMode.addEventListener('change', refresh);
+
+    // Storage, templates and bridges belong to a host: reload for the new one.
+    hostSelect.addEventListener('change', function() {
+        window.location.href = '/guests/create?host_id=' + encodeURIComponent(hostSelect.value) +
+            '&type=' + encodeURIComponent(currentType());
+    });
+
+    form.addEventListener('submit', function() {
+        const btn = document.getElementById('createBtn');
+        if (btn) btn.disabled = true;
+    });
+
+    refresh();
+})();
+</script>
+{% endblock %}

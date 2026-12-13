@@ -944,7 +944,14 @@ JOB_TYPE_LABELS = {
     "clone": "Cloning Guest",
     "migrate": "Migrating Guest",
     "restore": "Restoring Backup",
+    "create": "Creating Guest",
 }
+
+# Guest creations have no Guest row to key on until the task has finished, so
+# they live in their own registry keyed by (host id, VMID).  Keeping them out of
+# _proxmox_jobs also keeps them unreachable through the guest-scoped
+# /task/<guest_id>/<job_type> routes.
+_create_jobs = {}
 
 
 class ProxmoxJob:
@@ -969,6 +976,11 @@ class ProxmoxJob:
         self.started_at = datetime.now(timezone.utc)
         self._lock = threading.Lock()
         self._last_log_line = 0
+        # Optional ``hook(job, client)`` run by the poller, inside its app
+        # context, once the task has ended with exit status OK.
+        self.on_success = None
+        # Set by a create job's hook: the Guest row the new guest was given.
+        self.result_guest_id = None
 
     @property
     def label(self):
@@ -1009,76 +1021,102 @@ class ProxmoxJob:
 
 def _poll_proxmox_task(app, job_key):
     """Poll Proxmox task status and accumulate log output."""
-    from clients.proxmox_api import ProxmoxClient
-
     with app.app_context():
         job = _proxmox_jobs.get(job_key)
         if not job:
             return
+        _poll_job(job, job_key)
 
-        try:
-            host = job.get_host()
-            if host is None:
-                job.append("\n[Error] Proxmox host is no longer available\n")
+
+def _poll_create_task(app, job):
+    """Poller-thread entry point for a guest-creation job."""
+    with app.app_context():
+        _poll_job(job, f"create:{job.host_id}:{job.vmid}")
+
+
+def _run_success_hook(job, client):
+    """Run a job's on_success hook; a failing hook never fails the finished task."""
+    if job.on_success is None:
+        return
+    try:
+        job.on_success(job, client)
+    except Exception:
+        logger.exception("Post-task hook failed for %s job on %s", job.job_type, job.guest_name)
+        db.session.rollback()
+        job.append(
+            "\n[Warning] The task finished, but the guest could not be added to this tool. "
+            "Run Discover on its host to pick it up.\n"
+        )
+
+
+def _poll_job(job, job_key):
+    """Poll one job's Proxmox task until it stops. Must run inside an app context."""
+    from clients.proxmox_api import ProxmoxClient
+
+    try:
+        host = job.get_host()
+        if host is None:
+            job.append("\n[Error] Proxmox host is no longer available\n")
+            job.finish(False)
+            return
+        client = ProxmoxClient(host)
+
+        deadline = time.monotonic() + PROXMOX_TASK_POLL_DEADLINE_SECONDS
+        status_errors = 0
+
+        while True:
+            time.sleep(2)
+
+            # Wall-clock deadline: a task that never reports "stopped" (host
+            # rebooted, UPID vanished) must not pin this thread forever.
+            if time.monotonic() >= deadline:
+                job.append("\n[Error] Timed out waiting for the Proxmox task to finish.\n")
                 job.finish(False)
                 return
-            client = ProxmoxClient(host)
 
-            deadline = time.monotonic() + PROXMOX_TASK_POLL_DEADLINE_SECONDS
-            status_errors = 0
+            try:
+                log_lines = client.get_task_log(job.node, job.upid, start=job._last_log_line)
+                for line in log_lines:
+                    text = line.get("t", "")
+                    if text:
+                        job.append(text + "\n")
+                    line_num = line.get("n", 0)
+                    if line_num >= job._last_log_line:
+                        job._last_log_line = line_num + 1
+            except Exception as e:
+                logger.debug(f"Error fetching task log: {e}")
 
-            while True:
-                time.sleep(2)
-
-                # Wall-clock deadline: a task that never reports "stopped" (host
-                # rebooted, UPID vanished) must not pin this thread forever.
-                if time.monotonic() >= deadline:
-                    job.append("\n[Error] Timed out waiting for the Proxmox task to finish.\n")
+            try:
+                status = client.get_task_status(job.node, job.upid)
+                status_errors = 0
+                if status.get("status") == "stopped":
+                    exit_status = status.get("exitstatus", "")
+                    if exit_status == "OK":
+                        _run_success_hook(job, client)
+                        job.finish(True)
+                    else:
+                        if job.cancel_requested:
+                            job.append("\n[Cancelled by user]\n")
+                        else:
+                            job.append(f"\nTask failed: {exit_status}\n")
+                        job.finish(False)
+                    return
+            except Exception as e:
+                status_errors += 1
+                logger.debug(f"Error fetching task status: {e}")
+                if status_errors >= PROXMOX_TASK_POLL_MAX_STATUS_ERRORS:
+                    job.append(f"\n[Error] Lost contact with the Proxmox task: {e}\n")
                     job.finish(False)
                     return
 
-                try:
-                    log_lines = client.get_task_log(job.node, job.upid, start=job._last_log_line)
-                    for line in log_lines:
-                        text = line.get("t", "")
-                        if text:
-                            job.append(text + "\n")
-                        line_num = line.get("n", 0)
-                        if line_num >= job._last_log_line:
-                            job._last_log_line = line_num + 1
-                except Exception as e:
-                    logger.debug(f"Error fetching task log: {e}")
-
-                try:
-                    status = client.get_task_status(job.node, job.upid)
-                    status_errors = 0
-                    if status.get("status") == "stopped":
-                        exit_status = status.get("exitstatus", "")
-                        if exit_status == "OK":
-                            job.finish(True)
-                        else:
-                            if job.cancel_requested:
-                                job.append("\n[Cancelled by user]\n")
-                            else:
-                                job.append(f"\nTask failed: {exit_status}\n")
-                            job.finish(False)
-                        return
-                except Exception as e:
-                    status_errors += 1
-                    logger.debug(f"Error fetching task status: {e}")
-                    if status_errors >= PROXMOX_TASK_POLL_MAX_STATUS_ERRORS:
-                        job.append(f"\n[Error] Lost contact with the Proxmox task: {e}\n")
-                        job.finish(False)
-                        return
-
-        except Exception as e:
-            logger.error(f"Proxmox task polling error for {job_key}: {e}", exc_info=True)
-            job.append(f"\n[Error] {e}\n")
+    except Exception as e:
+        logger.error(f"Proxmox task polling error for {job_key}: {e}", exc_info=True)
+        job.append(f"\n[Error] {e}\n")
+        job.finish(False)
+    finally:
+        # Never leave a job stuck "running" if anything escaped above.
+        if job.running:
             job.finish(False)
-        finally:
-            # Never leave a job stuck "running" if anything escaped above.
-            if job.running:
-                job.finish(False)
 
 
 def start_proxmox_job(guest, job_type, upid, node):
@@ -1100,6 +1138,82 @@ def start_proxmox_job(guest, job_type, upid, node):
     thread.start()
 
     return job_key
+
+
+def start_create_job(host_id, vmid, name, upid, node, on_success):
+    """Track a guest-creation task. ``on_success(job, client)`` registers the guest."""
+    from flask import current_app
+    app = current_app._get_current_object()
+
+    job = ProxmoxJob(None, name, "create", upid, node, host_id=host_id)
+    job.vmid = vmid
+    job.on_success = on_success
+    with _proxmox_jobs_lock:
+        _create_jobs[(host_id, vmid)] = job
+
+    threading.Thread(target=_poll_create_task, args=(app, job), daemon=True).start()
+    return job
+
+
+@bp.route("/create-task/<int:host_id>/<int:vmid>/progress")
+@login_required
+def create_task_progress(host_id, vmid):
+    if not current_user.can_create_guests:
+        flash("You don't have permission to create guests.", "error")
+        return redirect(url_for("guests.index"))
+
+    job = _create_jobs.get((host_id, vmid))
+    if not job:
+        flash("No guest creation is being tracked for that VMID.", "info")
+        return redirect(url_for("guests.index"))
+
+    return render_template(
+        "proxmox_task_progress.html",
+        guest=None,
+        job=job,
+        task_subject=job.guest_name,
+        task_base_url=f"/api/create-task/{host_id}/{vmid}",
+        task_back_url=url_for("guests.index"),
+        task_back_label="Back to Guests",
+    )
+
+
+@bp.route("/create-task/<int:host_id>/<int:vmid>/status")
+@login_required
+def create_task_status(host_id, vmid):
+    if not current_user.can_create_guests:
+        return jsonify({"error": "forbidden"}), 403
+
+    job = _create_jobs.get((host_id, vmid))
+    if not job:
+        return jsonify({"running": False, "log": "", "success": None})
+    data = job.to_dict()
+    if job.result_guest_id is not None:
+        data["guest_url"] = url_for("guests.detail", guest_id=job.result_guest_id)
+    return jsonify(data)
+
+
+@bp.route("/create-task/<int:host_id>/<int:vmid>/cancel", methods=["POST"])
+@login_required
+def create_task_cancel(host_id, vmid):
+    if not current_user.can_create_guests:
+        return jsonify({"ok": False, "error": "forbidden"}), 403
+
+    with _proxmox_jobs_lock:
+        job = _create_jobs.get((host_id, vmid))
+    if not job or not job.running:
+        return jsonify({"ok": False, "error": "No active job"})
+    job.cancel_requested = True
+    try:
+        from clients.proxmox_api import ProxmoxClient
+        host = job.get_host()
+        if host is None:
+            return jsonify({"ok": False, "error": "Proxmox host is no longer available"})
+        ProxmoxClient(host).cancel_task(job.node, job.upid)
+    except Exception:
+        logger.exception("Error cancelling creation of VMID %s", vmid)
+        return jsonify({"ok": False, "error": "Failed to cancel task."})
+    return jsonify({"ok": True})
 
 
 @bp.route("/task/<int:guest_id>/<job_type>/progress")

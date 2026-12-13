@@ -1,3 +1,4 @@
+import functools
 import json
 import logging
 from datetime import datetime
@@ -6,7 +7,11 @@ from flask import Blueprint, flash, redirect, render_template, request, session,
 from flask_login import current_user, login_required
 
 from auth.audit import log_action
+from auth.credential_store import decrypt
 from clients.proxmox_api import ProxmoxClient
+from core import guest_create
+from core.errors import describe_exception
+from core.guest_create import GuestCreateError
 from models import AuditLog, Credential, Guest, GuestService, ProxmoxHost, Setting, Tag, UpdatePackage, db
 
 logger = logging.getLogger(__name__)
@@ -278,6 +283,241 @@ def add():
 
     flash(f"Guest '{name}' added.", "success")
     return redirect(url_for("guests.index"))
+
+
+# ---------------------------------------------------------------------------
+# Creating a new CT / VM on a Proxmox host
+# ---------------------------------------------------------------------------
+
+# Field values a fresh create form starts with (the same defaults the Proxmox
+# wizard offers).  A failed submission re-renders with what the user typed.
+_CREATE_FORM_DEFAULTS = {
+    "guest_type": "ct",
+    "cores": "1",
+    "swap": "512",
+    "ip_mode": "dhcp",
+    "unprivileged": "on",
+    "nesting": "on",
+    "ostype": "l26",
+    "cpu": guest_create.VM_CPU_TYPES[0],
+    "bios": "seabios",
+    "agent": "on",
+}
+
+# Memory (MiB) and disk (GiB) a guest of each type starts from.
+_CREATE_TYPE_DEFAULTS = {
+    "ct": {"memory": "512", "disk_size": "8"},
+    "vm": {"memory": "2048", "disk_size": "32"},
+}
+
+
+def _pve_hosts():
+    """Hosts a guest can be created on: Proxmox VE only, never a backup server."""
+    return [h for h in ProxmoxHost.query.order_by(ProxmoxHost.name).all() if not h.is_pbs]
+
+
+def _load_create_options(host):
+    """Ask ``host`` what its own node offers. Returns (options, error_message)."""
+    client = ProxmoxClient(host)
+    try:
+        node = client.get_local_node_name()
+        if not node:
+            return None, (f"Could not reach '{host.name}' or work out which cluster node it is. "
+                          "Test the connection on the Hosts page.")
+        return client.get_create_options(node), None
+    except Exception as e:
+        logger.exception("Could not load create-guest options from host %s", host.name)
+        return None, f"Could not load storage and network options from '{host.name}': {describe_exception(e)}."
+
+
+def _resolve_create_tags(form):
+    """Tags picked on the create form. Non-admins must pick one of their own."""
+    try:
+        tag_ids = [int(t) for t in form.getlist("tag_ids")]
+    except (TypeError, ValueError):
+        raise GuestCreateError("Invalid tag selection.") from None
+    tags = Tag.query.filter(Tag.id.in_(tag_ids)).order_by(Tag.name).all() if tag_ids else []
+    if len(tags) != len(set(tag_ids)):
+        raise GuestCreateError("Invalid tag selection.")
+
+    if not current_user.is_admin:
+        allowed = {t.id for t in current_user.allowed_tags}
+        if not any(t.id in allowed for t in tags):
+            # Tag scope is what lets a non-admin see a guest at all: without one
+            # of their own tags they would create a guest they cannot open.
+            raise GuestCreateError("Select at least one of your own tags, or you will not be able to see the new guest.")
+    return tags
+
+
+def _resolve_create_credential(form):
+    """Credential the tool should use for the new guest, and any key to authorize.
+
+    Returns ``(credential_or_None, [public_key_line, ...])``.  The key list is
+    filled when the form asks to authorize the credential's key in a container.
+    """
+    credential = None
+    raw_id = (form.get("credential_id") or "").strip()
+    if raw_id:
+        try:
+            credential = db.session.get(Credential, int(raw_id))
+        except (TypeError, ValueError):
+            credential = None
+        if credential is None:
+            raise GuestCreateError("Invalid credential selection.")
+
+    if form.get("guest_type") != "ct" or not form.get("authorize_credential"):
+        return credential, []
+
+    source = credential or Credential.query.filter_by(is_default=True).first()
+    if source is None:
+        raise GuestCreateError("There is no default credential to authorize: choose a credential first.")
+    if source.auth_type != "key":
+        raise GuestCreateError(
+            f"Credential '{source.name}' is password-based, so it has no public key to authorize."
+        )
+    try:
+        private_key = decrypt(source.encrypted_value) or ""
+    except Exception:
+        logger.exception("Could not decrypt credential %s", source.name)
+        private_key = ""
+    public_key = guest_create.public_key_from_private(private_key, comment=source.name)
+    if not public_key:
+        raise GuestCreateError(
+            f"Could not read the private key of credential '{source.name}' (is it passphrase-protected?)."
+        )
+    return credential, [public_key]
+
+
+def _register_created_guest(job, client, *, host_id, vmid, name, guest_type, tag_ids,
+                            credential_id, ip_address, started):
+    """Give a freshly created guest its row. Runs in the task poller on success."""
+    guest = Guest.query.filter_by(proxmox_host_id=host_id, vmid=vmid).first()
+    if guest is None:
+        guest = Guest(proxmox_host_id=host_id, vmid=vmid, name=name, guest_type=guest_type,
+                      connection_method="auto")
+        db.session.add(guest)
+    else:
+        # A row left behind by a destroyed guest that once used this VMID.
+        guest.clear_stale_data()
+        guest.name = name
+        guest.guest_type = guest_type
+    guest.ip_address = ip_address
+    guest.credential_id = credential_id
+    guest.mac_address = client.get_guest_mac(job.node, vmid, guest_type)
+    guest.power_state = "running" if started else "stopped"
+    guest.lock_reason = None
+    guest.tags = Tag.query.filter(Tag.id.in_(tag_ids)).all() if tag_ids else []
+    db.session.commit()
+    job.result_guest_id = guest.id
+    job.append(f"\nAdded '{name}' to the guest list.\n")
+
+
+def _submit_create(host, options):
+    """Validate the posted create form and start the Proxmox task.
+
+    Returns a redirect to the task's progress page, or None after flashing why
+    the request was not sent (the caller then re-renders the form).
+    """
+    form = request.form
+    try:
+        tags = _resolve_create_tags(form)
+        credential, extra_keys = _resolve_create_credential(form)
+        req = guest_create.build_create_request(
+            form, options, tag_names=[t.name for t in tags], extra_ssh_keys=extra_keys,
+        )
+    except GuestCreateError as e:
+        flash(e.message, "error")
+        return None
+
+    kind = "container" if req.guest_type == "ct" else "virtual machine"
+    node = options["node"]
+    client = ProxmoxClient(host)
+    if client.is_vmid_free(req.vmid) is False:
+        flash(f"VMID {req.vmid} is already in use in this cluster.", "error")
+        return None
+
+    ok, result = client.create_guest(node, req.guest_type, req.params)
+    if not ok:
+        flash(f"Could not create the {kind}: {result}.", "error")
+        return None
+
+    log_action("guest_create", "guest", resource_name=req.name,
+               details={**req.summary, "host": host.name, "node": node})
+    db.session.commit()
+
+    from routes.api import start_create_job
+    start_create_job(
+        host.id, req.vmid, req.name, result, node,
+        on_success=functools.partial(
+            _register_created_guest,
+            host_id=host.id, vmid=req.vmid, name=req.name, guest_type=req.guest_type,
+            tag_ids=[t.id for t in tags],
+            credential_id=credential.id if credential else None,
+            ip_address=req.ip_address, started=req.start,
+        ),
+    )
+    return redirect(url_for("api.create_task_progress", host_id=host.id, vmid=req.vmid))
+
+
+@bp.route("/create", methods=["GET", "POST"])
+@login_required
+def create():
+    if not current_user.can_create_guests:
+        flash("You don't have permission to create guests.", "error")
+        return redirect(url_for("guests.index"))
+
+    hosts = _pve_hosts()
+    if not hosts:
+        flash("Add a Proxmox VE host before creating guests.", "warning")
+        return redirect(url_for("guests.index"))
+
+    host_id = request.values.get("host_id", type=int)
+    host = next((h for h in hosts if h.id == host_id), None)
+    if host is None:
+        if request.method == "POST":
+            flash("Choose the Proxmox host to create the guest on.", "error")
+            return redirect(url_for("guests.create"))
+        host = hosts[0]
+
+    options, options_error = _load_create_options(host)
+
+    status = 200
+    if request.method == "POST":
+        if options is not None:
+            response = _submit_create(host, options)
+            if response is not None:
+                return response
+        status = 400
+        values = request.form.to_dict()
+        selected_tag_ids = set(request.form.getlist("tag_ids"))
+        # Never echo a password back into the page.
+        values.pop("password", None)
+        values.pop("password_confirm", None)
+    else:
+        values = dict(_CREATE_FORM_DEFAULTS)
+        if request.args.get("type") in ("ct", "vm"):
+            values["guest_type"] = request.args["type"]
+        values.update(_CREATE_TYPE_DEFAULTS[values["guest_type"]])
+        if options is not None and options.get("next_vmid"):
+            values["vmid"] = str(options["next_vmid"])
+        selected_tag_ids = set()
+
+    return render_template(
+        "guest_create.html",
+        hosts=hosts,
+        host=host,
+        options=options,
+        options_error=options_error,
+        values=values,
+        selected_tag_ids=selected_tag_ids,
+        tags=Tag.query.order_by(Tag.name).all(),
+        credentials=Credential.query.order_by(Credential.name).all(),
+        os_types=guest_create.VM_OS_TYPES,
+        cpu_types=guest_create.VM_CPU_TYPES,
+        bios_types=guest_create.VM_BIOS_TYPES,
+        user_tag_ids={t.id for t in current_user.allowed_tags},
+        type_defaults=_CREATE_TYPE_DEFAULTS,
+    ), status
 
 
 @bp.route("/<int:guest_id>")
