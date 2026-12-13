@@ -193,6 +193,25 @@ class SSHClient:
         self._client.connect(**kwargs)
         return self._client
 
+    def _exec_command(self, command, timeout):
+        """Open a session channel and start ``command`` on it.
+
+        sshd caps the sessions open on one connection (``MaxSessions``;
+        TurnKey guests set it to 2).  A command that hit its timeout keeps its
+        slot until the remote process really exits, so after a couple of
+        timeouts on a slow guest the server refuses every new channel ("no
+        more sessions" in its log, ``ChannelException`` here).  A refused
+        command never started, so it is safe to drop the connection, which
+        frees the stuck slots, and retry once on a fresh one.
+        """
+        try:
+            return self._client.exec_command(command, timeout=timeout)
+        except paramiko.ChannelException as e:
+            logger.warning(f"SSH server on {self.hostname} refused a new session ({e}); reconnecting and retrying")
+            self.close()
+            self.connect()
+            return self._client.exec_command(command, timeout=timeout)
+
     def _drain_channel(self, channel, deadline, on_stdout, on_stderr, stop_fn=None):
         """Drain stdout/stderr from ``channel`` until the command finishes.
 
@@ -266,7 +285,7 @@ class SSHClient:
             self.connect()
 
         try:
-            stdin, stdout, stderr = self._client.exec_command(command, timeout=timeout)
+            stdin, stdout, stderr = self._exec_command(command, timeout)
             if _sudo:
                 self._feed_sudo_password(stdin)
 
@@ -311,7 +330,7 @@ class SSHClient:
             self.connect()
 
         try:
-            stdin, stdout, stderr = self._client.exec_command(command, timeout=timeout)
+            stdin, stdout, stderr = self._exec_command(command, timeout)
             if _sudo:
                 self._feed_sudo_password(stdin)
             channel = stdout.channel
