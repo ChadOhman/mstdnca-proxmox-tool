@@ -107,6 +107,7 @@ def create_app(test_config=None):
         _migrate_guest_view_permission()
         _migrate_moderate_staff_permission()
         _migrate_maintain_accounts_permission()
+        _migrate_create_guests_permission()
         _ensure_guest_vmid_unique_index()
         _seed_roles()
         _migrate_moderator_role()
@@ -551,6 +552,28 @@ def _migrate_maintain_accounts_permission():
     except Exception:
         db.session.rollback()
         logger.warning("Failed to backfill roles.can_maintain_mastodon_accounts", exc_info=True)
+
+
+def _migrate_create_guests_permission():
+    """Add the can_create_guests permission column to pre-existing roles.
+
+    One-time backfill, like the other permission migrations
+    (``_add_column_if_missing`` returns True only on the boot that creates the
+    column), so an admin who later removes the permission from a role keeps it
+    removed.  Granted to roles at ``level >= 3``: those roles already hold
+    can_manage_hosts and can_manage_guests, so provisioning a new guest is in
+    keeping with what they could do before this permission existed.
+    """
+    added = _add_column_if_missing("roles", "can_create_guests", "BOOLEAN DEFAULT 0")
+    if not added:
+        return
+    try:
+        db.session.execute(db.text("UPDATE roles SET can_create_guests = 1 WHERE level >= 3"))
+        db.session.commit()
+        logger.info("Backfilled can_create_guests permission onto existing admin-tier roles")
+    except Exception:
+        db.session.rollback()
+        logger.warning("Failed to backfill roles.can_create_guests", exc_info=True)
 
 
 def _ensure_guest_vmid_unique_index():

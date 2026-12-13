@@ -167,6 +167,15 @@ After editing: `systemctl daemon-reload && systemctl restart mstdnca-proxmox-too
 3. Click **Test Connection** to verify, then save
 4. Click **Discover Guests** to automatically import all VMs and CTs
 
+### Creating Guests
+
+**Guests > Create VM / CT** provisions a new guest on a Proxmox VE host and adds it to the guest list once Proxmox has finished:
+
+- **Container (CT)** — from a container template already downloaded to the node, with root disk, CPU/memory/swap, bridge + optional VLAN, DHCP or a static IPv4 address, and an optional root password and SSH public keys. Tick **Authorize that credential's public key for root** to let the tool's own key-based SSH credential log in straight away.
+- **Virtual Machine (VM)** — an empty VM with an optional installer ISO attached; install the OS from the Proxmox console. UEFI adds an EFI disk, and Windows OS types get SATA/e1000 hardware the installer can see without VirtIO drivers.
+
+The guest is created on the selected host's own node. Tags picked on the form are set in Proxmox too, so they survive the next **Discover Guests**. Requires the **Create Guests** role permission (admin-tier roles have it by default), and the Proxmox API user needs `VM.Allocate`, `Datastore.AllocateSpace`, `Datastore.Audit` and `SDN.Use` (plus `Sys.Audit` to list the node's bridges). A user below admin tier must pick at least one of their own tags, since tag scope is what lets them see the guest afterwards.
+
 ### Adding Standalone Guests
 
 Guests not managed by Proxmox (e.g. bare-metal servers) can be added manually under **Guests > Add Guest** with an IP address and SSH credential.

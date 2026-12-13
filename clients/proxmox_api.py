@@ -5,6 +5,7 @@ import threading
 import time
 
 from proxmoxer import ProxmoxAPI
+from proxmoxer.core import ResourceException
 
 from auth.credential_store import decrypt
 from core.errors import describe_exception
@@ -20,6 +21,17 @@ logger = logging.getLogger(__name__)
 _NODE_CACHE_TTL_SECONDS = 30
 _node_cache_lock = threading.Lock()
 _node_cache = {}  # (host_id, vmid) -> (node_name, expires_at_monotonic)
+
+
+def _describe_create_failure(exc):
+    """User-safe reason a create call was refused, from the HTTP status only."""
+    status = exc.status_code if isinstance(exc, ResourceException) else None
+    if status == 403:
+        return ("the Proxmox API user is not allowed to create guests here "
+                "(it needs VM.Allocate, Datastore.AllocateSpace and SDN.Use)")
+    if status == 400:
+        return "Proxmox rejected one of the settings (the server log names it)"
+    return describe_exception(exc)
 
 
 class ProxmoxClient:
@@ -812,6 +824,112 @@ class ProxmoxClient:
         except Exception as e:
             logger.error(f"Failed to migrate {guest_type}/{vmid} to {target_node}: {e}")
             return False, str(e)
+
+    # ------------------------------------------------------------------
+    # Guest creation
+    # ------------------------------------------------------------------
+
+    def is_vmid_free(self, vmid):
+        """Whether a VMID is unused anywhere in the cluster.
+
+        GET /cluster/nextid?vmid=N answers 200 when N is free and 400 when it
+        is taken.  Returns True / False, or None when Proxmox could not be
+        asked (the create call itself then decides).
+        """
+        try:
+            self.api.cluster.nextid.get(vmid=vmid)
+            return True
+        except ResourceException as e:
+            if e.status_code == 400:
+                return False
+            logger.error(f"Failed to check whether VMID {vmid} is free: {e}")
+        except Exception as e:
+            logger.error(f"Failed to check whether VMID {vmid} is free: {e}")
+        return None
+
+    def list_bridges(self, node):
+        """Names of the network bridges on a node (Linux, OVS and SDN vnets)."""
+        try:
+            nets = self.api.nodes(node).network.get(type="any_bridge")
+            return sorted(n["iface"] for n in nets if n.get("iface"))
+        except Exception as e:
+            logger.error(f"Failed to list bridges on {node}: {e}")
+            return []
+
+    def list_storage_volumes(self, node, storages, content):
+        """Volumes of one content type ("vztmpl" or "iso") on the given storages.
+
+        Returns a list of ``{"volid", "storage", "size"}`` sorted by volid. A
+        storage that fails to list is skipped rather than failing the lot.
+        """
+        volumes = []
+        for storage in storages:
+            try:
+                for vol in self.api.nodes(node).storage(storage).content.get(content=content):
+                    if vol.get("volid"):
+                        volumes.append({"volid": vol["volid"], "storage": storage, "size": vol.get("size", 0)})
+            except Exception as e:
+                logger.error(f"Failed to list {content} volumes on {node}/{storage}: {e}")
+        volumes.sort(key=lambda v: v["volid"])
+        return volumes
+
+    def get_create_options(self, node):
+        """Everything the create-guest form offers for one node.
+
+        Returns a dict:
+          node         — the node name
+          next_vmid    — the next free VMID (or None)
+          ct_storages  — storages that can hold a container root disk
+          vm_storages  — storages that can hold a VM disk image
+          templates    — container templates (vztmpl volumes)
+          isos         — installer images (iso volumes)
+          bridges      — bridge names
+
+        Raises when the storage list itself cannot be fetched: without it
+        nothing can be created, so the caller reports the node as unreachable.
+        """
+        storages = [
+            s for s in self.api.nodes(node).storage.get()
+            if s.get("storage") and s.get("enabled", 1) and s.get("active", 1)
+        ]
+
+        def _holding(content):
+            return [s for s in storages if content in s.get("content", "").split(",")]
+
+        def _disk_targets(content):
+            return sorted(
+                ({"name": s["storage"], "type": s.get("type", ""), "avail": s.get("avail", 0)}
+                 for s in _holding(content)),
+                key=lambda s: s["name"],
+            )
+
+        return {
+            "node": node,
+            "next_vmid": self.get_next_vmid(),
+            "ct_storages": _disk_targets("rootdir"),
+            "vm_storages": _disk_targets("images"),
+            "templates": self.list_storage_volumes(node, [s["storage"] for s in _holding("vztmpl")], "vztmpl"),
+            "isos": self.list_storage_volumes(node, [s["storage"] for s in _holding("iso")], "iso"),
+            "bridges": self.list_bridges(node),
+        }
+
+    def create_guest(self, node, guest_type, params):
+        """Create a VM or CT. Returns (success, upid_or_error).
+
+        POST /nodes/{node}/{qemu|lxc} with ``params`` (built and validated by
+        ``core.guest_create``).  ``params`` is never logged: a container's
+        carries its root password.  The error string is derived from the
+        response *status*, not its text, so it is safe to show to the user.
+        """
+        try:
+            if guest_type == "vm":
+                upid = self.api.nodes(node).qemu.post(**params)
+            else:
+                upid = self.api.nodes(node).lxc.post(**params)
+            return True, upid
+        except Exception as e:
+            logger.error(f"Failed to create {guest_type}/{params.get('vmid')} on {node}: {e}")
+            return False, _describe_create_failure(e)
 
     # ------------------------------------------------------------------
     # Node-level statistics
