@@ -27,6 +27,7 @@ from apps.ghost import (
     _resolve_ghost_service_user,
     _resolve_guest_binary,
     _stop_stale_permission_sweeps,
+    run_ghost_preflight,
     run_ghost_upgrade,
 )
 
@@ -1237,3 +1238,84 @@ class TestDebugLogFreshness:
         _log_ghost_cli_debug(ssh, "/opt/ghost", log)
         assert ssh.ran("ls -t /opt/ghost/.ghost/logs/ghost-cli-debug-*.log")
         assert any("boom" in line for line in logs)
+
+
+class TestGhostPreflightReportsSshFailures:
+    """2026-12-13: on a loaded host the first two pre-flight commands timed out,
+    their sessions filled sshd's MaxSessions 2, and every later command was
+    refused.  The pre-flight then claimed /opt/ghost did not exist and that
+    file permissions looked correct.  Failures must carry the real reason."""
+
+    TIMEOUT = ("", "\n[timeout after 30 s]", -1)
+    REFUSED = ("", "SSH command failed: SSH server refused a new session (too many open sessions)", -1)
+
+    def _run(self, ssh):
+        fake_setting = MagicMock()
+        settings = _make_settings()
+        fake_setting.get.side_effect = lambda k, d="": settings.get(k, d)
+
+        fake_guest = MagicMock()
+        fake_guest.proxmox_host = None
+        fake_guest.credential = MagicMock()
+        fake_guest.ip_address = "10.0.0.5"
+        fake_guest.name = "ghost-vm"
+        fake_guest_cls = MagicMock()
+        fake_guest_cls.query.get.return_value = fake_guest
+
+        with (
+            patch("apps.ghost.Setting", fake_setting),
+            patch("apps.ghost.Guest", fake_guest_cls),
+            patch("apps.ghost.SSHClient") as fake_sshclient,
+        ):
+            fake_sshclient.from_credential.return_value = ssh
+            return run_ghost_preflight()
+
+    def test_timeouts_and_refusals_are_reported_as_such(self):
+        ssh = FakeSSH([
+            ("test -d", self.TIMEOUT),
+            ("which ghost", self.TIMEOUT),
+            ("node --version", self.REFUSED),
+            (".ghost-cli", self.REFUSED),
+            ("! -perm 664", self.REFUSED),
+            ("is-active", self.REFUSED),
+        ])
+        ok, out = self._run(ssh)
+        assert ok is False
+        assert "[FAIL] Ghost directory /opt/ghost exists — [timeout after 30 s]" in out
+        assert "directory not found" not in out
+        assert "[FAIL] Ghost CLI available — [timeout after 30 s]" in out
+        assert "File permissions look correct" not in out
+        assert "[WARN] Could not check file permissions — SSH command failed: SSH server refused" in out
+        assert "[WARN] Could not determine Node.js version — SSH command failed" in out
+        assert "[WARN] Could not determine Ghost service status — SSH command failed" in out
+
+    def test_a_real_miss_still_says_not_found(self):
+        ssh = FakeSSH([
+            ("test -d", ("", "", 1)),
+            ("which ghost", ("", "", 1)),
+        ])
+        ok, out = self._run(ssh)
+        assert ok is False
+        assert "[FAIL] Ghost directory /opt/ghost exists — directory not found" in out
+        assert "ghost command not found" in out
+
+    def test_healthy_guest_passes_with_longer_budgets(self):
+        timeouts = []
+
+        class _TimedSSH(FakeSSH):
+            def execute_sudo(self, cmd, timeout=None):
+                timeouts.append(timeout)
+                return super().execute_sudo(cmd, timeout)
+
+        ssh = _TimedSSH([
+            ("test -d", ("ok\n", "", 0)),
+            ("which ghost", ("/usr/local/bin/ghost\nok\n", "", 0)),
+            ("node --version", ("v22.23.2\n", "", 0)),
+            (".ghost-cli", ('{"active-version": "6.64.0"}', "", 0)),
+            ("is-active", ("active\n", "", 0)),
+        ])
+        ok, out = self._run(ssh)
+        assert ok is True, out
+        assert "File permissions look correct" in out
+        assert "Ghost current version: 6.64.0" in out
+        assert min(timeouts) >= 30

@@ -847,6 +847,35 @@ def detect_ghost_version(guest, ghost_dir, user="ghost"):
 # Pre-flight
 # ---------------------------------------------------------------------------
 
+# Budget for each read-only pre-flight command.  The Ghost guest is a 1 GB CT
+# whose ``su - <user>`` login shell can take well over 10 s when its PVE host
+# is under I/O load; a timed-out command also keeps its sshd session slot
+# until it really exits, so short budgets cascade into refused sessions.
+_PREFLIGHT_SSH_TIMEOUT = 30
+
+
+def _ssh_failure_detail(stderr, code, fallback):
+    """Explain a failed pre-flight command.
+
+    ``code == -1`` means the command never produced an exit status (SSH error
+    or timeout), so the check's own "not found" message would be a guess:
+    report what the SSH client said instead.
+    """
+    if code == -1:
+        lines = [ln.strip() for ln in (stderr or "").splitlines() if ln.strip()]
+        if lines:
+            return lines[-1]
+        return "SSH command failed"
+    return fallback
+
+
+def _ssh_failure_suffix(stderr, code):
+    """`` — <reason>`` for an informational warning, or ``""`` when there is none."""
+    if code != -1:
+        return ""
+    return f" — {_ssh_failure_detail(stderr, code, '')}"
+
+
 def run_ghost_preflight(log_callback=None):
     """Run read-only pre-flight checks before Ghost upgrade.
 
@@ -986,36 +1015,39 @@ def run_ghost_preflight(log_callback=None):
 
                 # Ghost directory exists
                 stdout, stderr, code = ssh.execute_sudo(
-                    f"test -d {ghost_dir} && echo ok", timeout=10
+                    f"test -d {ghost_dir} && echo ok", timeout=_PREFLIGHT_SSH_TIMEOUT
                 )
                 check(f"Ghost directory {ghost_dir} exists",
                       code == 0 and "ok" in (stdout or ""),
-                      "directory not found")
+                      _ssh_failure_detail(stderr, code, "directory not found"))
 
                 # Ghost CLI available (try PATH first, then node_modules/.bin)
                 stdout, stderr, code = ssh.execute_sudo(
                     f"su - {user} -c 'which ghost 2>/dev/null && echo ok || "
                     f"(test -x {ghost_dir}/node_modules/.bin/ghost && echo ok)'",
-                    timeout=10,
+                    timeout=_PREFLIGHT_SSH_TIMEOUT,
                 )
                 ghost_cli_ok = code == 0 and "ok" in (stdout or "")
                 check("Ghost CLI available", ghost_cli_ok,
-                      f"ghost command not found — check Ghost CLI installation in {ghost_dir}")
+                      _ssh_failure_detail(
+                          stderr, code,
+                          f"ghost command not found — check Ghost CLI installation in {ghost_dir}"))
 
                 # Node.js version (informational)
                 stdout, stderr, code = ssh.execute_sudo(
-                    f"su - {user} -c 'node --version 2>/dev/null'", timeout=10
+                    f"su - {user} -c 'node --version 2>/dev/null'", timeout=_PREFLIGHT_SSH_TIMEOUT
                 )
                 if code == 0 and stdout.strip():
                     m = re.search(r'v?(\d+\.\d+\.\d+)', stdout.strip())
                     node_ver = m.group(1) if m else stdout.strip()
                     log(f"  [INFO] Node.js {node_ver} installed")
                 else:
-                    log("  [WARN] Could not determine Node.js version")
+                    log("  [WARN] Could not determine Node.js version"
+                        + _ssh_failure_suffix(stderr, code))
 
                 # Current Ghost version (informational) — read .ghost-cli metadata
                 stdout, stderr, code = ssh.execute_sudo(
-                    f"cat {ghost_dir}/.ghost-cli 2>/dev/null", timeout=10
+                    f"cat {ghost_dir}/.ghost-cli 2>/dev/null", timeout=_PREFLIGHT_SSH_TIMEOUT
                 )
                 if code == 0 and stdout.strip():
                     m = re.search(r'"active-version"\s*:\s*"([^"]+)"', stdout)
@@ -1025,17 +1057,20 @@ def run_ghost_preflight(log_callback=None):
                         log("  [WARN] .ghost-cli exists but active-version not found")
                 else:
                     log(f"  [WARN] Could not read {ghost_dir}/.ghost-cli"
-                        + (f" — {(stderr or '').strip()}" if stderr else ""))
+                        + _ssh_failure_suffix(stderr, code))
 
                 # File permissions (informational) — ghost-cli rejects files
                 # outside versions/ that have wrong modes.
                 stdout, stderr, code = ssh.execute_sudo(
                     f"find {ghost_dir} ! -path '*/versions/*' -type f ! -perm 664 "
                     f"2>/dev/null | head -5",
-                    timeout=20,
+                    timeout=_PREFLIGHT_SSH_TIMEOUT * 2,
                 )
                 bad_files = [ln.strip() for ln in (stdout or "").splitlines() if ln.strip()]
-                if bad_files:
+                if code == -1:
+                    # The command never ran (or timed out): empty output proves nothing.
+                    log("  [WARN] Could not check file permissions" + _ssh_failure_suffix(stderr, code))
+                elif bad_files:
                     log(f"  [WARN] {len(bad_files)}+ file(s) with non-664 permissions "
                         f"(will be fixed during upgrade)")
                 else:
@@ -1045,7 +1080,7 @@ def run_ghost_preflight(log_callback=None):
                 dir_basename = _osp.basename(ghost_dir.rstrip("/"))
                 service_name = f"ghost_{dir_basename}"
                 stdout, stderr, code = ssh.execute_sudo(
-                    f"systemctl is-active {service_name} 2>/dev/null", timeout=10
+                    f"systemctl is-active {service_name} 2>/dev/null", timeout=_PREFLIGHT_SSH_TIMEOUT
                 )
                 service_status = (stdout or "").strip()
                 if service_status == "active":
@@ -1053,7 +1088,8 @@ def run_ghost_preflight(log_callback=None):
                 elif service_status:
                     log(f"  [WARN] Ghost service ({service_name}) status: {service_status}")
                 else:
-                    log("  [WARN] Could not determine Ghost service status")
+                    log("  [WARN] Could not determine Ghost service status"
+                        + _ssh_failure_suffix(stderr, code))
 
         except Exception as e:
             check("SSH connection established", False, str(e))

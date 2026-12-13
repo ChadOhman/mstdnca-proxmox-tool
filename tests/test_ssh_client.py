@@ -563,6 +563,116 @@ class TestExecute:
 
 
 # ---------------------------------------------------------------------------
+# execute() — server refuses a new session (sshd MaxSessions exhausted)
+# ---------------------------------------------------------------------------
+
+
+def _refused():
+    import paramiko
+
+    return paramiko.ChannelException(1, "Administratively prohibited")
+
+
+class TestRefusedSessionRetry:
+    """sshd answers "no more sessions" once timed-out commands still hold the
+    connection's MaxSessions slots (TurnKey sets 2).  The refused command never
+    started, so the client reconnects, which frees the slots, and retries once."""
+
+    @patch("clients.ssh_client.paramiko.SSHClient")
+    def test_execute_reconnects_and_retries_once(self, MockSSH):
+        exhausted = MagicMock()
+        exhausted.exec_command.side_effect = _refused()
+        fresh = MagicMock()
+        fresh.exec_command.return_value = _make_exec_mocks(b"ok\n", b"", 0)
+        MockSSH.return_value = fresh
+
+        client = _make_client(password="pw")
+        client._client = exhausted
+
+        out, err, code = client.execute("test -d /opt/ghost && echo ok", timeout=30)
+
+        assert (out, err, code) == ("ok\n", "", 0)
+        exhausted.close.assert_called_once()
+        fresh.connect.assert_called_once()
+        fresh.exec_command.assert_called_once_with("test -d /opt/ghost && echo ok", timeout=30)
+        assert client._client is fresh
+
+    @patch("clients.ssh_client.paramiko.SSHClient")
+    def test_execute_gives_up_after_one_retry(self, MockSSH):
+        exhausted = MagicMock()
+        exhausted.exec_command.side_effect = _refused()
+        still_refusing = MagicMock()
+        still_refusing.exec_command.side_effect = _refused()
+        MockSSH.return_value = still_refusing
+
+        client = _make_client(password="pw")
+        client._client = exhausted
+
+        out, err, code = client.execute("id")
+
+        assert code == -1
+        assert out == ""
+        assert "refused a new session" in err
+        assert still_refusing.exec_command.call_count == 1
+
+    @patch("clients.ssh_client.paramiko.SSHClient")
+    def test_other_failures_are_not_retried(self, MockSSH):
+        raw = MagicMock()
+        raw.exec_command.side_effect = Exception("broken pipe")
+        MockSSH.return_value = raw
+
+        client = _make_client(password="pw")
+        client._client = raw
+
+        _, _, code = client.execute("id")
+
+        assert code == -1
+        assert raw.exec_command.call_count == 1
+        raw.close.assert_not_called()
+
+    @patch("clients.ssh_client.paramiko.SSHClient")
+    def test_sudo_password_goes_to_the_retried_channel(self, MockSSH):
+        exhausted = MagicMock()
+        exhausted.exec_command.side_effect = _refused()
+        fresh = MagicMock()
+        stdin, stdout, stderr = _make_exec_mocks(b"", b"", 0)
+        fresh.exec_command.return_value = (stdin, stdout, stderr)
+        MockSSH.return_value = fresh
+
+        client = _make_client(username="ubuntu", password="pw", sudo_password="sudopass")
+        client._client = exhausted
+
+        client.execute_sudo("true")
+
+        stdin.write.assert_called_once_with(b"sudopass\n")
+
+    @patch("clients.ssh_client.paramiko.SSHClient")
+    def test_streaming_reconnects_and_retries_once(self, MockSSH):
+        exhausted = MagicMock()
+        exhausted.exec_command.side_effect = _refused()
+        fresh = MagicMock()
+        fresh.exec_command.return_value = _make_exec_mocks(b"done\n", b"", 0)
+        MockSSH.return_value = fresh
+
+        client = _make_client(password="pw")
+        client._client = exhausted
+        chunks = []
+
+        code = client.execute_streaming("ghost update", chunks.append)
+
+        assert code == 0
+        assert "".join(chunks) == "done\n"
+        exhausted.close.assert_called_once()
+
+
+class TestDescribeRefusedSession:
+    def test_channel_exception_is_named_not_generic(self):
+        from core.errors import describe_exception
+
+        assert "refused a new session" in describe_exception(_refused())
+
+
+# ---------------------------------------------------------------------------
 # execute() — draining, wall-clock timeout and output cap (issue #124)
 # ---------------------------------------------------------------------------
 
