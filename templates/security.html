@@ -276,7 +276,7 @@
                         <div class="d-flex justify-content-between align-items-start">
                             <div>
                                 <span class="badge" style="background-color: {{ tag.color }};">{{ tag.name }}</span>
-                                <small class="text-muted ms-2">{{ tag.guests|length }} guest(s), {{ tag.users|length }} user(s)</small>
+                                <small class="text-muted ms-2">{{ tag.guests|length }} guest(s), {{ tag.hosts|length }} host(s), {{ tag.users|length }} user(s)</small>
                                 <!-- UniFi network links -->
                                 {% if tag.unifi_networks %}
                                 <div class="mt-1">

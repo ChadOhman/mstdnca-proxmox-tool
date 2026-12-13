@@ -313,6 +313,13 @@ Tags map to Proxmox guest tags and control which guests non-admin users can acce
 - Admins and super admins see all guests regardless of tags
 - Untagged guests are accessible to admins only
 
+Hosts can carry the same tags (set on a host's page under **Tags**; hosts can be filtered by tag on the **Hosts** and **IPMI** pages). Host tags live only in this tool and decide who may power a host on and off:
+
+- Admins and super admins can power any host
+- A role below admin tier that has **Manage IPMI (Power Control)** can only power hosts that share one of the user's tags, on the IPMI page and through the AI assistant alike
+- Untagged hosts are admin-only for power control
+- Viewing hosts and their hardware health is not restricted by tags
+
 ### User Management
 
 Admins and super admins can manage users under **Users**:

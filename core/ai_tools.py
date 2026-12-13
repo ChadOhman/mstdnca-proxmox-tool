@@ -1124,6 +1124,11 @@ def _handle_control_ipmi_power(tool_input, user):
     host = ProxmoxHost.query.get(tool_input.get("host_id") or 0)
     if not host:
         return json.dumps({"error": "Host not found"})
+    # Same host scope as the IPMI page: below admin tier, only hosts carrying
+    # one of the user's tags.  Checked before the confirmation preview too.
+    if not user.may_access_host(host):
+        return json.dumps({"error": f"This user is not allowed to control power on host '{host.name}': "
+                                    "it does not carry one of their tags."})
     if not host.ipmi_enabled:
         return json.dumps({"error": f"IPMI is not enabled for host '{host.name}'"})
 

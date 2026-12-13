@@ -4,6 +4,20 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-4">
     <h2><i class="bi bi-thermometer-half"></i> IPMI Hardware Health</h2>
+    {% if host_tags %}
+    <div class="dropdown">
+        <button class="btn btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown">
+            <i class="bi bi-tag"></i> {{ current_tag or 'All Tags' }}
+        </button>
+        <ul class="dropdown-menu dropdown-menu-dark dropdown-menu-end">
+            <li><a class="dropdown-item {% if not current_tag %}active{% endif %}" href="{{ url_for('ipmi.index') }}">All Tags</a></li>
+            <li><hr class="dropdown-divider"></li>
+            {% for tag in host_tags %}
+            <li><a class="dropdown-item {% if current_tag == tag.name %}active{% endif %}" href="{{ url_for('ipmi.index', tag=tag.name) }}">{{ tag.name }}</a></li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
 </div>
 
 <div class="row g-4">
@@ -84,6 +98,11 @@
                 <div class="alert alert-warning py-1 px-2 mb-2 small">
                     <i class="bi bi-info-circle"></i> Health: {{ snap.health }} — check <a href="{{ url_for('ipmi.sel', host_id=host.id) }}" class="alert-link">Event Log</a>
                 </div>
+                {% endif %}
+                {% if host.tags %}
+                <p class="mb-1">
+                    {% for tag in host.tags %}<a href="{{ url_for('ipmi.index', tag=tag.name) }}" class="badge bg-secondary text-decoration-none" style="{% if tag.color and tag.color != '#6c757d' %}background-color: {{ tag.color }} !important{% endif %}">{{ tag.name }}</a> {% endfor %}
+                </p>
                 {% endif %}
                 <p class="mb-1"><small class="text-muted">{{ snap.manufacturer }} {{ snap.model }}</small></p>
                 <p class="mb-0"><small class="text-muted"><i class="bi bi-cpu"></i> {{ snap.processor_count }}x {{ snap.processor_model }} &middot; {{ snap.total_memory_gb }}GB RAM</small></p>

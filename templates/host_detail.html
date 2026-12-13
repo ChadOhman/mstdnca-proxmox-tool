@@ -409,6 +409,43 @@
 </div>
 {% endif %}
 
+<!-- Tags: scope who may power this host on and off -->
+<div class="card bg-dark mb-4 mt-4">
+    <div class="card-header d-flex justify-content-between align-items-center">
+        <h5 class="mb-0"><i class="bi bi-tags"></i> Tags <small class="text-muted fw-normal">(who may power this host on and off)</small></h5>
+        <div>
+            {% for tag in host.tags %}
+            <span class="badge bg-secondary" style="{% if tag.color and tag.color != '#6c757d' %}background-color: {{ tag.color }} !important{% endif %}">{{ tag.name }}</span>
+            {% else %}
+            <span class="badge bg-secondary">Untagged</span>
+            {% endfor %}
+        </div>
+    </div>
+    <div class="card-body">
+        <p class="text-muted small mb-3">
+            Admins can always control this host's power. Other roles with the IPMI power permission can
+            only when they hold one of the host's tags, so an untagged host is admin-only.
+        </p>
+        {% if current_user.can_manage_hosts and current_user.may_access_host(host) %}
+        <form method="post" action="/hosts/{{ host.id }}/tags">
+            {% if tags %}
+            <div class="mb-3" role="group" aria-label="Tags for {{ host.name }}">
+                {% for tag in tags %}
+                <div class="form-check form-check-inline">
+                    <input type="checkbox" class="form-check-input" name="tag_ids" id="hostTag{{ tag.id }}" value="{{ tag.id }}" {% if tag in host.tags %}checked{% endif %}>
+                    <label class="form-check-label" for="hostTag{{ tag.id }}">{{ tag.name }}</label>
+                </div>
+                {% endfor %}
+            </div>
+            <button type="submit" class="btn btn-secondary btn-sm">Save Tags</button>
+            {% else %}
+            <p class="text-muted mb-0">No tags defined yet. Create them under Security &rarr; Tags.</p>
+            {% endif %}
+        </form>
+        {% endif %}
+    </div>
+</div>
+
 <!-- SSH Credential for Updates -->
 <div class="card bg-dark mb-4 mt-4">
     <div class="card-header d-flex justify-content-between align-items-center">

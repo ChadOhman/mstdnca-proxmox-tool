@@ -9,7 +9,7 @@ from auth.audit import log_action
 from auth.credential_store import decrypt, encrypt
 from core.errors import describe_exception
 from core.local_redirect import redirect_back
-from models import HostMetricSnapshot, ProxmoxHost, Setting, db
+from models import HostMetricSnapshot, ProxmoxHost, Setting, Tag, db
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +67,11 @@ def _redfish_session(host):
 @bp.route("/")
 def index():
     """IPMI dashboard showing all IPMI-enabled hosts."""
-    hosts = ProxmoxHost.query.filter_by(ipmi_enabled=True).all()
+    query = ProxmoxHost.query.filter_by(ipmi_enabled=True)
+    tag_filter = request.args.get("tag", "")
+    if tag_filter:
+        query = query.filter(ProxmoxHost.tags.any(Tag.name == tag_filter))
+    hosts = query.order_by(ProxmoxHost.name).all()
 
     host_data = []
     for host in hosts:
@@ -84,7 +88,11 @@ def index():
             "snapshot": snapshot,
         })
 
-    return render_template("ipmi.html", host_data=host_data)
+    # Offer only tags that some IPMI host actually carries.
+    host_tags = (Tag.query
+                 .filter(Tag.hosts.any(ProxmoxHost.ipmi_enabled == True))  # noqa: E712
+                 .order_by(Tag.name).all())
+    return render_template("ipmi.html", host_data=host_data, host_tags=host_tags, current_tag=tag_filter)
 
 
 @bp.route("/host/<int:host_id>")
@@ -119,6 +127,12 @@ def power_action(host_id):
         return redirect(url_for("ipmi.index"))
 
     host = ProxmoxHost.query.get_or_404(host_id)
+    # can_manage_ipmi says the user may use the power switch at all; the host's
+    # tags say whether they may use it on *this* host.
+    if not current_user.may_access_host(host):
+        flash(f"You don't have permission to control power on {host.name}.", "error")
+        return redirect(url_for("ipmi.detail", host_id=host_id))
+
     action = request.form.get("action", "").strip()
 
     if action not in _VALID_POWER_ACTIONS:

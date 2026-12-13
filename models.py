@@ -52,6 +52,14 @@ guest_tags = db.Table(
     db.Column("tag_id", db.Integer, db.ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True),
 )
 
+# Association table: which tags a Proxmox host has.  Host tags live only in this
+# tool (Proxmox nodes carry none) and scope who may power a host on and off.
+host_tags = db.Table(
+    "host_tags",
+    db.Column("host_id", db.Integer, db.ForeignKey("proxmox_hosts.id", ondelete="CASCADE"), primary_key=True),
+    db.Column("tag_id", db.Integer, db.ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True),
+)
+
 
 class Role(db.Model):
     __tablename__ = "roles"
@@ -403,6 +411,20 @@ class User(UserMixin, db.Model):
         """
         return bool(self.is_admin or self.can_access_guest(guest))
 
+    def may_access_host(self, host):
+        """Single predicate for "may this user act on this host?" (power control).
+
+        The host-side twin of :meth:`may_access_guest`: admin-tier roles
+        (level >= 3) may act on every host; everyone else is limited to hosts
+        carrying one of their tags, so an untagged host is admin-only.  A
+        permission flag such as ``can_manage_ipmi`` says *what* a user may do;
+        this says *which hosts* they may do it to.
+        """
+        if self.is_admin:
+            return True
+        user_tag_ids = {t.id for t in self.allowed_tags}
+        return any(t.id in user_tag_ids for t in host.tags)
+
     def accessible_guests(self):
         """Return list of guests this user can access."""
         if self.is_super_admin:
@@ -480,6 +502,7 @@ class ProxmoxHost(db.Model):
 
     guests = db.relationship("Guest", backref="proxmox_host", lazy=True, cascade="all, delete-orphan")
     ssh_credential = db.relationship("Credential", foreign_keys=[ssh_credential_id])
+    tags = db.relationship("Tag", secondary=host_tags, backref="hosts")
     host_update_packages = db.relationship(
         "HostUpdatePackage", backref="host", lazy=True, cascade="all, delete-orphan"
     )
