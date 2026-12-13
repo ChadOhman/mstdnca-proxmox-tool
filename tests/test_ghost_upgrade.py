@@ -17,6 +17,7 @@ from apps.ghost import (
     _ensure_ghost_db_privileges,
     _ensure_node_compatible,
     _fix_ghost_permissions,
+    _ghost_service_name,
     _log_ghost_cli_debug,
     _node_satisfies,
     _node_target_major,
@@ -1319,3 +1320,40 @@ class TestGhostPreflightReportsSshFailures:
         assert "File permissions look correct" in out
         assert "Ghost current version: 6.64.0" in out
         assert min(timeouts) >= 30
+
+    def test_service_status_uses_the_unit_named_in_ghost_cli(self):
+        # The unit is ghost_<site name>, not ghost_<dir basename>: asking for
+        # ghost_ghost reported a healthy site as "inactive".
+        ssh = FakeSSH([
+            ("test -d", ("ok\n", "", 0)),
+            ("which ghost", ("ok\n", "", 0)),
+            (".ghost-cli", ('{"name": "news-mstdn-ca", "active-version": "6.64.0"}', "", 0)),
+            ("is-active ghost_news-mstdn-ca", ("active\n", "", 0)),
+            ("is-active", ("inactive\n", "", 3)),
+        ])
+        ok, out = self._run(ssh)
+        assert ok is True, out
+        assert "Ghost service (ghost_news-mstdn-ca) is active" in out
+        assert not ssh.ran("ghost_ghost")
+
+    def test_permission_scan_prunes_release_trees(self):
+        # ``! -path '*/versions/*'`` still walks every release's node_modules
+        # (over 60 s on the news guest); -prune skips them.
+        ssh = FakeSSH([("test -d", ("ok\n", "", 0)), ("which ghost", ("ok\n", "", 0))])
+        self._run(ssh)
+        scan = ssh.calls[ssh.index_of("-perm 664")]
+        assert scan.startswith("cd /opt/ghost && find . -path './versions/*' -prune -o ")
+        assert "-type f ! -perm 664 -print" in scan
+        assert "! -path" not in scan
+
+
+class TestGhostServiceName:
+    def test_uses_site_name_from_ghost_cli(self):
+        assert _ghost_service_name("/opt/ghost", '{"name": "news-mstdn-ca"}') == "ghost_news-mstdn-ca"
+
+    def test_falls_back_to_directory_basename(self):
+        assert _ghost_service_name("/var/www/ghost/", "") == "ghost_ghost"
+        assert _ghost_service_name("/var/www/blog", None) == "ghost_blog"
+
+    def test_rejects_unsafe_site_names(self):
+        assert _ghost_service_name("/opt/ghost", '{"name": "x; reboot"}') == "ghost_ghost"

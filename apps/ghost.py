@@ -854,6 +854,19 @@ def detect_ghost_version(guest, ghost_dir, user="ghost"):
 _PREFLIGHT_SSH_TIMEOUT = 30
 
 
+def _ghost_service_name(ghost_dir, ghost_cli_raw):
+    """The systemd unit ghost-cli created for this install.
+
+    ghost-cli names it after the site's ``name`` in ``.ghost-cli`` (e.g.
+    ``ghost_news-mstdn-ca``), not after the directory; the directory basename
+    is only a fallback for when ``.ghost-cli`` is unreadable or odd.
+    """
+    m = re.search(r'"name"\s*:\s*"([^"]+)"', ghost_cli_raw or "")
+    if m and re.match(r"^[a-zA-Z0-9_-]+$", m.group(1)):
+        return f"ghost_{m.group(1)}"
+    return f"ghost_{_osp.basename(ghost_dir.rstrip('/'))}"
+
+
 def _ssh_failure_detail(stderr, code, fallback):
     """Explain a failed pre-flight command.
 
@@ -1049,6 +1062,7 @@ def run_ghost_preflight(log_callback=None):
                 stdout, stderr, code = ssh.execute_sudo(
                     f"cat {ghost_dir}/.ghost-cli 2>/dev/null", timeout=_PREFLIGHT_SSH_TIMEOUT
                 )
+                ghost_cli_raw = stdout if code == 0 else ""
                 if code == 0 and stdout.strip():
                     m = re.search(r'"active-version"\s*:\s*"([^"]+)"', stdout)
                     if m:
@@ -1061,9 +1075,13 @@ def run_ghost_preflight(log_callback=None):
 
                 # File permissions (informational) — ghost-cli rejects files
                 # outside versions/ that have wrong modes.
+                # Prune versions/* rather than filter it with ``! -path``: the
+                # filter still walks every release's node_modules, which took
+                # over a minute on the 1 GB news guest.  Same shape as
+                # _fix_ghost_permissions, so both look at the same files.
                 stdout, stderr, code = ssh.execute_sudo(
-                    f"find {ghost_dir} ! -path '*/versions/*' -type f ! -perm 664 "
-                    f"2>/dev/null | head -5",
+                    f"cd {ghost_dir} && find . -path './versions/*' -prune -o "
+                    f"-type f ! -perm 664 -print 2>/dev/null | head -5",
                     timeout=_PREFLIGHT_SSH_TIMEOUT * 2,
                 )
                 bad_files = [ln.strip() for ln in (stdout or "").splitlines() if ln.strip()]
@@ -1077,8 +1095,7 @@ def run_ghost_preflight(log_callback=None):
                     log("  [INFO] File permissions look correct")
 
                 # Service status (informational)
-                dir_basename = _osp.basename(ghost_dir.rstrip("/"))
-                service_name = f"ghost_{dir_basename}"
+                service_name = _ghost_service_name(ghost_dir, ghost_cli_raw)
                 stdout, stderr, code = ssh.execute_sudo(
                     f"systemctl is-active {service_name} 2>/dev/null", timeout=_PREFLIGHT_SSH_TIMEOUT
                 )
@@ -1189,15 +1206,12 @@ def run_ghost_upgrade(log_callback=None, skip_protection=False):
         with SSHClient.from_credential(ghost_guest.ip_address, credential) as ssh:
             # Detect the real service name from .ghost-cli.  ghost-cli names services
             # after the site hostname (e.g. ghost_news-mstdn-ca), not the directory.
-            service_name = f"ghost_{_osp.basename(ghost_dir.rstrip('/'))}"  # fallback
             ghost_cli_raw, _, cli_rc = ssh.execute_sudo(
                 f"cat {ghost_dir}/.ghost-cli 2>/dev/null", timeout=10
             )
+            service_name = _ghost_service_name(ghost_dir, ghost_cli_raw if cli_rc == 0 else "")
             pre_version = None
             if cli_rc == 0 and ghost_cli_raw.strip():
-                m_name = re.search(r'"name"\s*:\s*"([^"]+)"', ghost_cli_raw)
-                if m_name and re.match(r"^[a-zA-Z0-9_-]+$", m_name.group(1)):
-                    service_name = f"ghost_{m_name.group(1)}"
                 # Remembered so a failed update can tell whether ghost-cli
                 # left 'current' on the new release.
                 m_ver = re.search(r'"active-version"\s*:\s*"([^"]+)"', ghost_cli_raw)
