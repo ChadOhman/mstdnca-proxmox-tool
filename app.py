@@ -142,6 +142,7 @@ def create_app(test_config=None):
         _migrate_moderate_staff_permission()
         _migrate_maintain_accounts_permission()
         _migrate_create_guests_permission()
+        _migrate_tag_credentials_permission()
         _ensure_guest_vmid_unique_index()
         _seed_roles()
         _migrate_moderator_role()
@@ -584,6 +585,24 @@ def _migrate_create_guests_permission():
     except Exception:
         db.session.rollback()
         logger.warning("Failed to backfill roles.can_create_guests", exc_info=True)
+
+
+def _migrate_tag_credentials_permission():
+    """Add the can_manage_tag_credentials permission column to pre-existing roles.
+
+    Only super admin gets it on the boot that creates the column (it already
+    manages every credential).  No other role is backfilled: letting people add
+    credentials is new, so an admin turns it on per role under Security > Roles.
+    """
+    added = _add_column_if_missing("roles", "can_manage_tag_credentials", "BOOLEAN DEFAULT 0")
+    if not added:
+        return
+    try:
+        db.session.execute(db.text("UPDATE roles SET can_manage_tag_credentials = 1 WHERE name = 'super_admin'"))
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        logger.warning("Failed to backfill roles.can_manage_tag_credentials", exc_info=True)
 
 
 def _ensure_guest_vmid_unique_index():

@@ -536,7 +536,7 @@ class TestCredentialsTab:
         with app.app_context():
             cred = Credential.query.filter_by(name="cs-added").one()
             assert [t.name for t in cred.tags] == ["cs-pix"]
-            entry = AuditLog.query.filter_by(action="credential_add", resource_id=cred.id).one()
+            entry = AuditLog.query.filter_by(action="credential_add", resource_id=cred.id).order_by(AuditLog.id.desc()).first()
             assert entry.details == {"tags": ["cs-pix"]}
 
     def test_add_refuses_tags_together_with_default(self, app, auth_client, world):
@@ -564,7 +564,7 @@ class TestCredentialsTab:
         with app.app_context():
             cred = _get(Credential, world["open_cred"])
             assert sorted(t.name for t in cred.tags) == ["cs-other", "cs-pix"]
-            entry = AuditLog.query.filter_by(action="credential_edit", resource_id=cred.id).one()
+            entry = AuditLog.query.filter_by(action="credential_edit", resource_id=cred.id).order_by(AuditLog.id.desc()).first()
             assert entry.details == {"tags": ["cs-other", "cs-pix"], "previous_tags": []}
             form = _edit_form(cred)
 

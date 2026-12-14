@@ -1,9 +1,9 @@
-from flask import Blueprint, flash, jsonify, redirect, request, url_for
+from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 
 from auth.audit import log_action
 from auth.credential_store import encrypt
-from core import root_passwords
+from core import credential_scope, root_passwords
 from models import Credential, Guest, ProxmoxHost, Tag, db
 
 bp = Blueprint("credentials", __name__)
@@ -29,17 +29,61 @@ def _posted_tags():
     return tags if len(tags) == len(tag_ids) else None
 
 
+_NOT_YOURS = "Only a super admin can do that."
+
+
+def _scoped():
+    """True for a self-service user: one limited to credentials within their own tags."""
+    return not current_user.can_manage_credentials
+
+
+def _home():
+    """Where this user's credential list lives."""
+    return url_for("credentials.index") if _scoped() else url_for("security.index")
+
+
+def _load(cred_id):
+    """The credential, or 404 when a self-service user may not manage it.
+
+    404 rather than "permission denied", so the id cannot be used to find out
+    which credentials exist.
+    """
+    cred = Credential.query.get_or_404(cred_id)
+    if not credential_scope.may_manage(current_user, cred):
+        abort(404)
+    return cred
+
+
+def _own_tags_only(tags):
+    """Error message when a self-service user's tag choice is not allowed, else None."""
+    if not _scoped():
+        return None
+    if not tags:
+        return "Tick at least one of your tags: a credential you add is limited to your own tags."
+    allowed = {t.id for t in current_user.allowed_tags}
+    if any(t.id not in allowed for t in tags):
+        return "Invalid tag selection."
+    return None
+
+
 @bp.before_request
 @login_required
 def _require_login():
-    if not current_user.can_manage_credentials:
+    if not (current_user.can_manage_credentials or current_user.can_manage_tag_credentials):
         flash("Super admin access required.", "error")
         return redirect(url_for("dashboard.index"))
 
 
 @bp.route("/")
 def index():
-    return redirect(url_for("security.index"))
+    """Super admins manage credentials on the Security page; this is the self-service list."""
+    if not _scoped():
+        return redirect(url_for("security.index"))
+    return render_template(
+        "credentials.html",
+        credentials=credential_scope.manageable_by(current_user),
+        tags=sorted(current_user.allowed_tags, key=lambda t: t.name),
+    )
 
 
 @bp.route("/add", methods=["POST"])
@@ -51,11 +95,11 @@ def add():
 
     if not name:
         flash("Name is required.", "error")
-        return redirect(url_for("security.index"))
+        return redirect(_home())
 
     if auth_type not in VALID_AUTH_TYPES:
         flash("Authentication type must be 'password' or 'key'.", "error")
-        return redirect(url_for("security.index"))
+        return redirect(_home())
 
     if auth_type == "password":
         value = request.form.get("password", "")
@@ -64,15 +108,19 @@ def add():
 
     if not value:
         flash("Password or private key is required.", "error")
-        return redirect(url_for("security.index"))
+        return redirect(_home())
 
     tags = _posted_tags()
     if tags is None:
         flash("Invalid tag selection.", "error")
-        return redirect(url_for("security.index"))
+        return redirect(_home())
+    tag_error = _own_tags_only(tags)
+    if tag_error:
+        flash(tag_error, "error")
+        return redirect(_home())
     if tags and is_default:
         flash(_TAGGED_DEFAULT, "error")
-        return redirect(url_for("security.index"))
+        return redirect(_home())
 
     # If setting as default, unset other defaults
     if is_default:
@@ -96,12 +144,12 @@ def add():
     db.session.commit()
 
     flash(f"Credential '{name}' added.", "success")
-    return redirect(url_for("security.index"))
+    return redirect(_home())
 
 
 @bp.route("/<int:cred_id>/edit", methods=["POST"])
 def edit(cred_id):
-    cred = Credential.query.get_or_404(cred_id)
+    cred = _load(cred_id)
 
     name = request.form.get("name", "").strip()
     username = request.form.get("username", "").strip()
@@ -110,16 +158,20 @@ def edit(cred_id):
 
     if not name:
         flash("Name is required.", "error")
-        return redirect(url_for("security.index"))
+        return redirect(_home())
 
     # A saved root password is never used to connect, so it has no tag limit.
     tags = [] if cred.revealable else _posted_tags()
     if tags is None:
         flash("Invalid tag selection.", "error")
-        return redirect(url_for("security.index"))
+        return redirect(_home())
+    tag_error = _own_tags_only(tags)
+    if tag_error:
+        flash(tag_error, "error")
+        return redirect(_home())
     if tags and is_default:
         flash(_TAGGED_DEFAULT, "error")
-        return redirect(url_for("security.index"))
+        return redirect(_home())
 
     cred.name = name
     cred.username = username or cred.username
@@ -128,7 +180,7 @@ def edit(cred_id):
     if auth_type:
         if auth_type not in VALID_AUTH_TYPES:
             flash("Authentication type must be 'password' or 'key'.", "error")
-            return redirect(url_for("security.index"))
+            return redirect(_home())
         if auth_type == "password":
             new_value = request.form.get("password", "")
         else:
@@ -160,7 +212,7 @@ def edit(cred_id):
                details={"tags": new_tags, "previous_tags": old_tags} if new_tags != old_tags else None)
     db.session.commit()
     flash(f"Credential '{name}' updated.", "success")
-    return redirect(url_for("security.index"))
+    return redirect(_home())
 
 
 @bp.route("/<int:cred_id>/reveal", methods=["POST"])
@@ -170,6 +222,8 @@ def reveal(cred_id):
     Reached from the Credentials tab, so it also covers a saved password whose
     guest has since been removed from the tool. Logged before the value leaves.
     """
+    if _scoped():
+        return jsonify({"error": _NOT_YOURS}), 403
     cred = Credential.query.get_or_404(cred_id)
     try:
         password = root_passwords.reveal(cred)
@@ -187,24 +241,27 @@ def reveal(cred_id):
 
 @bp.route("/<int:cred_id>/set-default", methods=["POST"])
 def set_default(cred_id):
+    if _scoped():
+        flash(_NOT_YOURS, "error")
+        return redirect(_home())
     cred = Credential.query.get_or_404(cred_id)
     if cred.revealable:
         flash("A saved root password cannot be the default credential.", "error")
-        return redirect(url_for("security.index"))
+        return redirect(_home())
     if cred.tags:
         flash(_TAGGED_DEFAULT, "error")
-        return redirect(url_for("security.index"))
+        return redirect(_home())
     Credential.query.filter_by(is_default=True).update({"is_default": False})
     cred.is_default = True
     log_action("credential_set_default", "credential", resource_id=cred.id, resource_name=cred.name)
     db.session.commit()
     flash(f"'{cred.name}' set as default credential.", "success")
-    return redirect(url_for("security.index"))
+    return redirect(_home())
 
 
 @bp.route("/<int:cred_id>/delete", methods=["POST"])
 def delete(cred_id):
-    cred = Credential.query.get_or_404(cred_id)
+    cred = _load(cred_id)
     name = cred.name
 
     # Refuse while anything still points at it: guests would silently fall back
@@ -222,11 +279,11 @@ def delete(cred_id):
             "Reassign them before deleting it.",
             "error",
         )
-        return redirect(url_for("security.index"))
+        return redirect(_home())
 
     log_action("credential_delete", "credential", resource_id=cred.id, resource_name=name)
     Guest.query.filter_by(root_credential_id=cred.id).update({"root_credential_id": None})
     db.session.delete(cred)
     db.session.commit()
     flash(f"Credential '{name}' deleted.", "warning")
-    return redirect(url_for("security.index"))
+    return redirect(_home())

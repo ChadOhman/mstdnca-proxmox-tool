@@ -120,6 +120,14 @@
                         </a>
                     </li>
                     {% endif %}
+                    {% if current_user.can_manage_tag_credentials and not current_user.can_manage_credentials %}
+                    <li class="nav-item">
+                        <a class="nav-link {% if request.blueprint == 'credentials' %}active{% endif %}" href="/credentials"
+                           {% if request.blueprint == 'credentials' %}aria-current="page"{% endif %}>
+                            <i class="bi bi-key"></i> Credentials
+                        </a>
+                    </li>
+                    {% endif %}
                     {% if current_user.is_super_admin %}
                     <li class="nav-item">
                         <a class="nav-link {% if request.blueprint == 'settings' %}active{% endif %}" href="/settings"
