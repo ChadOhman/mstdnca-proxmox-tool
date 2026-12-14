@@ -61,7 +61,13 @@
             </button>
         </form>
         {% endif %}
-        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addGuestModal">
+        {% if current_user.can_create_guests %}
+        <a class="btn btn-success" href="/guests/create">
+            <i class="bi bi-plus-square"></i> Create VM / CT
+        </a>
+        {% endif %}
+        <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addGuestModal"
+                title="Track a machine that already exists">
             <i class="bi bi-plus-lg"></i> Add Guest
         </button>
     </div>

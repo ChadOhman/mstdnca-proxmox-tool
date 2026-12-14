@@ -90,7 +90,7 @@
                 </div>
                 {% endif %}
 
-                {% if current_user.can_manage_ipmi %}
+                {% if current_user.can_manage_ipmi and current_user.may_access_host(host) %}
                 <div class="d-flex gap-2 flex-wrap justify-content-center">
                     {% if snapshot.power_state != 'On' %}
                     <form method="post" action="{{ url_for('ipmi.power_action', host_id=host.id) }}">
@@ -121,6 +121,16 @@
                     </form>
                     {% endif %}
                 </div>
+                {% elif current_user.can_manage_ipmi %}
+                <p class="text-muted text-center mb-0">
+                    <i class="bi bi-lock"></i>
+                    {% if host.tags %}
+                    Power control on this host is limited to admins and users holding one of its tags:
+                    {% for tag in host.tags %}<span class="badge bg-secondary" style="{% if tag.color and tag.color != '#6c757d' %}background-color: {{ tag.color }} !important{% endif %}">{{ tag.name }}</span> {% endfor %}
+                    {% else %}
+                    This host has no tags, so only admins can control its power.
+                    {% endif %}
+                </p>
                 {% else %}
                 <p class="text-muted text-center mb-0"><i class="bi bi-lock"></i> Power control requires IPMI management permission.</p>
                 {% endif %}

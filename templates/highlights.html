@@ -83,8 +83,8 @@
         <p class="small text-muted mb-3">
             A CSV of local members who signed in during the window, or who haven't (to win them back), ready to
             import into a Mailjet contact list
-            (columns: username, email, locale, last_active). It leaves out unconfirmed, unapproved, disabled, suspended
-            and memorialized accounts. Mastodon has no marketing-email opt-in, so keep the unsubscribe link in the
+            (columns: username, email, locale, last_active). It leaves out unconfirmed, unapproved, disabled, suspended,
+            deleted and memorialized accounts. Mastodon has no marketing-email opt-in, so keep the unsubscribe link in the
             email. Each download is recorded in the audit log;
             <a href="{{ url_for('active_users.index') }}">Active users</a> previews the list.
         </p>

@@ -33,6 +33,10 @@ bp = Blueprint("hosts", __name__)
 
 _VALID_HOST_FILTERS = {"pve", "pbs", "updates", "security", "no_ssh"}
 
+# Tag-filter value that selects hosts carrying no tag at all (admin-only for
+# power control until someone tags them).
+_UNTAGGED = "__untagged__"
+
 _HOST_FILTER_LABELS = {
     "pve": "Proxmox VE",
     "pbs": "Proxmox Backup Server",
@@ -89,7 +93,18 @@ def index():
         if status_filter not in _VALID_HOST_FILTERS:
             status_filter = ""
 
+    tag_filter = request.args.get("tag", None)
+    if tag_filter is not None:
+        session["host_tag_filter"] = tag_filter
+    else:
+        tag_filter = session.get("host_tag_filter", "")
+
     query = ProxmoxHost.query
+
+    if tag_filter == _UNTAGGED:
+        query = query.filter(~ProxmoxHost.tags.any())
+    elif tag_filter:
+        query = query.filter(ProxmoxHost.tags.any(Tag.name == tag_filter))
 
     if search:
         like = f"%{search}%"
@@ -126,6 +141,9 @@ def index():
         current_search=search,
         current_filter=status_filter,
         filter_label=_HOST_FILTER_LABELS.get(status_filter),
+        tags=Tag.query.order_by(Tag.name).all(),
+        current_tag=tag_filter,
+        untagged_filter=_UNTAGGED,
     )
 
 
@@ -168,6 +186,7 @@ def detail(host_id):
             error=error,
             recent_logs=pbs_recent_logs,
             credentials=credentials,
+            tags=Tag.query.order_by(Tag.name).all(),
         )
 
     # PVE host
@@ -209,7 +228,46 @@ def detail(host_id):
         error=error,
         recent_logs=recent_logs,
         credentials=credentials,
+        tags=Tag.query.order_by(Tag.name).all(),
     )
+
+
+@bp.route("/<int:host_id>/tags", methods=["POST"])
+def set_tags(host_id):
+    """Replace a host's tags. Tags scope who may power the host on and off."""
+    host = ProxmoxHost.query.get_or_404(host_id)
+
+    # can_manage_hosts is enforced by before_request.  The host scope applies
+    # as well, so a role below admin tier cannot tag its way into a host it is
+    # not already allowed to act on.
+    if not current_user.may_access_host(host):
+        flash(f"You don't have permission to change the tags of {host.name}.", "error")
+        return redirect(url_for("hosts.detail", host_id=host.id))
+
+    try:
+        tag_ids = {int(t) for t in request.form.getlist("tag_ids")}
+    except (TypeError, ValueError):
+        flash("Invalid tag selection.", "error")
+        return redirect(url_for("hosts.detail", host_id=host.id))
+    tags = Tag.query.filter(Tag.id.in_(tag_ids)).order_by(Tag.name).all() if tag_ids else []
+    if len(tags) != len(tag_ids):
+        flash("Invalid tag selection.", "error")
+        return redirect(url_for("hosts.detail", host_id=host.id))
+
+    if not current_user.is_admin:
+        allowed = {t.id for t in current_user.allowed_tags}
+        if not any(t.id in allowed for t in tags):
+            flash("Keep at least one of your own tags on the host, or you would lock yourself out of it.", "error")
+            return redirect(url_for("hosts.detail", host_id=host.id))
+
+    before = sorted(t.name for t in host.tags)
+    host.tags = tags
+    after = [t.name for t in tags]
+    log_action("host_tags_update", "host", resource_id=host.id, resource_name=host.name,
+               details={"before": before, "after": after})
+    db.session.commit()
+    flash(f"Tags updated for '{host.name}'.", "success")
+    return redirect(url_for("hosts.detail", host_id=host.id))
 
 
 @bp.route("/add", methods=["POST"])

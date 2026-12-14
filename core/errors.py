@@ -26,6 +26,7 @@ _KNOWN_EXCEPTIONS = (
     (paramiko.AuthenticationException, "SSH authentication failed"),
     (paramiko.BadHostKeyException, "SSH host key verification failed"),
     (NoValidConnectionsError, "SSH port is unreachable"),
+    (paramiko.ChannelException, "SSH server refused a new session (too many open sessions)"),
     (paramiko.SSHException, "SSH protocol error"),
     (ProxmoxAuthenticationError, "Proxmox API authentication failed"),
     (ProxmoxResourceException, "Proxmox API rejected the request (see the server log)"),

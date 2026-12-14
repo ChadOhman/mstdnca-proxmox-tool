@@ -48,6 +48,26 @@
 
     <div class="dropdown ms-auto">
         <button class="btn btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown">
+            <i class="bi bi-tag"></i>
+            {%- if current_tag == untagged_filter %} Untagged
+            {%- elif current_tag %} {{ current_tag }}
+            {%- else %} All Tags
+            {%- endif %}
+        </button>
+        <ul class="dropdown-menu dropdown-menu-dark dropdown-menu-end">
+            <li><a class="dropdown-item {% if not current_tag %}active{% endif %}" href="/hosts/?tag=">All Tags</a></li>
+            <li><a class="dropdown-item {% if current_tag == untagged_filter %}active{% endif %}" href="/hosts/?tag={{ untagged_filter }}">Untagged</a></li>
+            {% if tags %}
+            <li><hr class="dropdown-divider"></li>
+            {% for tag in tags %}
+            <li><a class="dropdown-item {% if current_tag == tag.name %}active{% endif %}" href="/hosts/?tag={{ tag.name|urlencode }}">{{ tag.name }}</a></li>
+            {% endfor %}
+            {% endif %}
+        </ul>
+    </div>
+
+    <div class="dropdown">
+        <button class="btn btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown">
             <i class="bi bi-funnel"></i>
             {%- if current_filter %} {{ filter_label }}
             {%- else %} All Statuses
@@ -116,6 +136,13 @@
                 <p class="mb-1"><strong>Hostname:</strong> {% if safety_mode %}<span class="text-muted"><i class="bi bi-eye-slash"></i> hidden</span>{% else %}{{ host.hostname }}:{{ host.port }}{% endif %}</p>
                 <p class="mb-1"><strong>Auth:</strong> {{ host.auth_type }}</p>
                 <p class="mb-1"><strong>SSL Verify:</strong> {{ 'Yes' if host.verify_ssl else 'No' }}</p>
+                <p class="mb-1"><strong>Tags:</strong>
+                    {% for tag in host.tags %}
+                    <a href="/hosts/?tag={{ tag.name|urlencode }}" class="badge bg-secondary text-decoration-none" style="{% if tag.color and tag.color != '#6c757d' %}background-color: {{ tag.color }} !important{% endif %}">{{ tag.name }}</a>
+                    {% else %}
+                    <span class="text-muted">none</span>
+                    {% endfor %}
+                </p>
                 {% if host.is_pbs %}
                 <p class="mb-0 text-muted"><i class="bi bi-database"></i> Backup Server — no guest management</p>
                 {% else %}
@@ -132,7 +159,7 @@
                 <i class="bi bi-search" style="font-size: 3rem;"></i>
                 <h4 class="mt-3">No Hosts Match Your Search</h4>
                 <p class="text-muted">Try a different search term or clear the active filter.</p>
-                <a href="/hosts/?q=&filter=" class="btn btn-outline-secondary">
+                <a href="/hosts/?q=&filter=&tag=" class="btn btn-outline-secondary">
                     <i class="bi bi-x-circle"></i> Clear Search &amp; Filters
                 </a>
                 {% else %}
