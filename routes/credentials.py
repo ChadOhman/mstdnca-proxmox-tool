@@ -4,12 +4,29 @@ from flask_login import current_user, login_required
 from auth.audit import log_action
 from auth.credential_store import encrypt
 from core import root_passwords
-from models import Credential, Guest, ProxmoxHost, db
+from models import Credential, Guest, ProxmoxHost, Tag, db
 
 bp = Blueprint("credentials", __name__)
 
 # The only values SSHClient.from_credential() knows how to use.
 VALID_AUTH_TYPES = ("password", "key")
+
+_TAGGED_DEFAULT = (
+    "A credential limited to tags cannot be the default credential: "
+    "the default is used on every guest that has no credential of its own."
+)
+
+
+def _posted_tags():
+    """Tags ticked on the credential form, or None when the selection is invalid."""
+    try:
+        tag_ids = {int(t) for t in request.form.getlist("tag_ids")}
+    except (TypeError, ValueError):
+        return None
+    if not tag_ids:
+        return []
+    tags = Tag.query.filter(Tag.id.in_(tag_ids)).order_by(Tag.name).all()
+    return tags if len(tags) == len(tag_ids) else None
 
 
 @bp.before_request
@@ -49,6 +66,14 @@ def add():
         flash("Password or private key is required.", "error")
         return redirect(url_for("security.index"))
 
+    tags = _posted_tags()
+    if tags is None:
+        flash("Invalid tag selection.", "error")
+        return redirect(url_for("security.index"))
+    if tags and is_default:
+        flash(_TAGGED_DEFAULT, "error")
+        return redirect(url_for("security.index"))
+
     # If setting as default, unset other defaults
     if is_default:
         Credential.query.filter_by(is_default=True).update({"is_default": False})
@@ -63,9 +88,11 @@ def add():
         encrypted_sudo_password=encrypt(sudo_password) if sudo_password else None,
         is_default=is_default,
     )
+    cred.tags = tags
     db.session.add(cred)
     db.session.flush()
-    log_action("credential_add", "credential", resource_id=cred.id, resource_name=name)
+    log_action("credential_add", "credential", resource_id=cred.id, resource_name=name,
+               details={"tags": [t.name for t in tags]} if tags else None)
     db.session.commit()
 
     flash(f"Credential '{name}' added.", "success")
@@ -83,6 +110,15 @@ def edit(cred_id):
 
     if not name:
         flash("Name is required.", "error")
+        return redirect(url_for("security.index"))
+
+    # A saved root password is never used to connect, so it has no tag limit.
+    tags = [] if cred.revealable else _posted_tags()
+    if tags is None:
+        flash("Invalid tag selection.", "error")
+        return redirect(url_for("security.index"))
+    if tags and is_default:
+        flash(_TAGGED_DEFAULT, "error")
         return redirect(url_for("security.index"))
 
     cred.name = name
@@ -117,7 +153,11 @@ def edit(cred_id):
     elif not is_default and cred.is_default:
         cred.is_default = False
 
-    log_action("credential_edit", "credential", resource_id=cred.id, resource_name=name)
+    old_tags = sorted(t.name for t in cred.tags)
+    new_tags = sorted(t.name for t in tags)
+    cred.tags = tags
+    log_action("credential_edit", "credential", resource_id=cred.id, resource_name=name,
+               details={"tags": new_tags, "previous_tags": old_tags} if new_tags != old_tags else None)
     db.session.commit()
     flash(f"Credential '{name}' updated.", "success")
     return redirect(url_for("security.index"))
@@ -150,6 +190,9 @@ def set_default(cred_id):
     cred = Credential.query.get_or_404(cred_id)
     if cred.revealable:
         flash("A saved root password cannot be the default credential.", "error")
+        return redirect(url_for("security.index"))
+    if cred.tags:
+        flash(_TAGGED_DEFAULT, "error")
         return redirect(url_for("security.index"))
     Credential.query.filter_by(is_default=True).update({"is_default": False})
     cred.is_default = True

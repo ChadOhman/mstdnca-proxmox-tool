@@ -258,7 +258,7 @@
                         <select class="form-select" name="credential_id">
                             <option value="">Use default</option>
                             {% for cred in credentials %}
-                            <option value="{{ cred.id }}">{{ cred.name }} ({{ cred.username }})</option>
+                            <option value="{{ cred.id }}">{{ cred.name }} ({{ cred.username }}){% if cred.tags %} — {{ cred.scope_label }}{% endif %}</option>
                             {% endfor %}
                         </select>
                     </div>

@@ -304,10 +304,10 @@
                     <select class="form-select" name="credential_id" id="credential_id">
                         <option value="">Use default</option>
                         {% for cred in credentials %}
-                        <option value="{{ cred.id }}" {% if values.get('credential_id') == cred.id|string %}selected{% endif %}>{{ cred.name }} ({{ cred.username }}, {{ cred.auth_type }})</option>
+                        <option value="{{ cred.id }}" {% if values.get('credential_id') == cred.id|string %}selected{% endif %}>{{ cred.name }} ({{ cred.username }}, {{ cred.auth_type }}){% if cred.tags %} — {{ cred.scope_label }}{% endif %}</option>
                         {% endfor %}
                     </select>
-                    <div class="form-text">What this tool uses to scan and update the guest.</div>
+                    <div class="form-text">What this tool uses to scan and update the guest. A credential marked with tags can only be used on a guest that gets one of those tags.</div>
                 </div>
                 <div class="form-check ct-only">
                     <input type="checkbox" class="form-check-input" name="authorize_credential" id="authorize_credential" {{ checked('authorize_credential') }}>
