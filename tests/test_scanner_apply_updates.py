@@ -6,7 +6,7 @@ is not proof that every pending package was installed.  apply_updates re-reads
 """
 from unittest.mock import MagicMock, patch
 
-from core.scanner import apply_updates, apt_upgrade_command
+from core.scanner import DISK_FREE_CMD, apply_updates, apt_upgrade_command
 from models import Credential, Guest, ProxmoxHost, UpdatePackage, db
 
 
@@ -160,8 +160,10 @@ class TestApplyUpdatesAgentPath:
             assert command == f"apt-get update -qq && {apt_upgrade_command()}"
             # a whole apt run, not the 120 s default of a plain guest-exec
             assert call.kwargs["timeout"] == 1800
-            # nothing but the post-upgrade recheck goes through plain guest-exec
-            assert [c.args[2] for c in client.exec_guest_agent.call_args_list] == ["apt list --upgradable"]
+            # only the free-space pre-flight and the post-upgrade recheck go through plain guest-exec
+            assert [c.args[2] for c in client.exec_guest_agent.call_args_list] == [
+                DISK_FREE_CMD, "apt list --upgradable",
+            ]
 
     def test_agent_nonzero_exit_keeps_packages_pending(self, app):
         guest_id = _make_guest(app, "agentfail", ["curl"],
@@ -184,7 +186,8 @@ class TestApplyUpdatesAgentPath:
             assert ok is False
             assert "dpkg was interrupted" in err
             assert guest.updates[0].status == "pending"
-            assert not client.exec_guest_agent.called
+            # no post-upgrade recheck after a failed run (the pre-flight is the only plain exec)
+            assert [c.args[2] for c in client.exec_guest_agent.call_args_list] == [DISK_FREE_CMD]
 
     def test_agent_incomplete_run_is_a_failure(self, app):
         """A timeout or lost agent returns None: report it, never mark applied."""

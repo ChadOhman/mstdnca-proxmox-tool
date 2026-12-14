@@ -590,6 +590,90 @@ def apt_upgrade_command(dist_upgrade=False):
     return f"{DPKG_REPAIR_CMD} && DEBIAN_FRONTEND=noninteractive apt-get {verb} -y {APT_NONINTERACTIVE_OPTS}"
 
 
+# On a full disk apt-get update fails once per repository and dpkg then aborts
+# half-way through writing its own state, so the operator gets a wall of errors
+# and has to work out for themselves that the disk is the problem.  Every apply
+# path looks at free space first and refuses to start below this floor.  It is
+# deliberately small: enough for the package lists and dpkg's bookkeeping, not
+# a guess at how much the pending upgrade will download.
+UPDATE_MIN_FREE_MB = 200
+# POSIX format in 1K blocks.  /var is listed because apt's lists and cache and
+# dpkg's database live there; when it is not a separate mount df reports the
+# root filesystem twice and the parser keeps one row.  No quotes or shell
+# syntax, so it also runs as a plain guest-agent exec.
+DISK_FREE_CMD = "df -Pk / /var"
+DISK_FULL_MARKER = "No space left on device"
+
+
+def parse_df_output(output):
+    """Parse ``df -Pk`` output into one ``{"mount", "free_mb", "total_mb"}`` per filesystem.
+
+    Free space is total minus used rather than df's "Available" column: apt
+    runs as root, which may also write to the blocks ext4 reserves for root.
+    Lines that are not filesystem rows (the header, sudo noise) are skipped.
+    """
+    filesystems = {}
+    if not isinstance(output, str):
+        return []
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) < 6:
+            continue
+        try:
+            total_kb, used_kb = int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        mount = " ".join(parts[5:])
+        filesystems.setdefault(mount, {
+            "mount": mount,
+            "free_mb": max(total_kb - used_kb, 0) // 1024,
+            "total_mb": total_kb // 1024,
+        })
+    return list(filesystems.values())
+
+
+def low_disk_space_message(guest_name, df_output, min_free_mb=UPDATE_MIN_FREE_MB):
+    """Return why ``guest_name`` is too full to update, or None when it has room.
+
+    None also covers output that could not be parsed: the check exists to
+    explain a full disk, and must never be the reason a healthy guest is not
+    updated.
+    """
+    low = [fs for fs in parse_df_output(df_output) if fs["free_mb"] < min_free_mb]
+    if not low:
+        return None
+    detail = "; ".join(f"{fs['mount']} has {fs['free_mb']} MB free of {fs['total_mb']} MB" for fs in low)
+    return (
+        f"Not enough free disk space on {guest_name} to update: {detail}. "
+        f"apt and dpkg need at least {min_free_mb} MB, so nothing was run. "
+        "Free up or add space on the guest, then run the update again."
+    )
+
+
+def check_guest_disk_space(guest_name, run_df):
+    """Run the pre-flight free-space check; return the refusal message or None.
+
+    ``run_df`` runs ``DISK_FREE_CMD`` in the guest and returns its stdout.  A
+    check that cannot be run or read counts as "has room", so the update goes
+    ahead and reports whatever is actually wrong.
+    """
+    try:
+        return low_disk_space_message(guest_name, run_df())
+    except Exception as e:
+        logger.debug(f"Disk space pre-flight could not run on {guest_name}: {e}")
+        return None
+
+
+def disk_full_summary(guest_name, output):
+    """Return a one-line explanation when ``output`` shows the disk filling up mid-run, else None."""
+    if not output or DISK_FULL_MARKER.lower() not in output.lower():
+        return None
+    return (
+        f"A filesystem on {guest_name} is full: apt reported '{DISK_FULL_MARKER}'. "
+        "Free up or add space on the guest, then run the update again."
+    )
+
+
 def parse_upgradable(output):
     """Parse 'apt list --upgradable' output into package dicts."""
     packages = []
@@ -2778,6 +2862,11 @@ def apply_updates(guest, dist_upgrade=False):
         if credential:
             try:
                 with SSHClient.from_credential(guest.ip_address, credential) as ssh:
+                    low_space = check_guest_disk_space(
+                        guest.name, lambda: ssh.execute_sudo(DISK_FREE_CMD, timeout=30)[0]
+                    )
+                    if low_space:
+                        return False, low_space
                     ssh.execute_sudo("apt-get update -qq", timeout=120)
                     stdout, stderr, code = ssh.execute_sudo(cmd, timeout=600)
                     if code == 0:
@@ -2794,7 +2883,8 @@ def apply_updates(guest, dist_upgrade=False):
                         except Exception:
                             pass
                         return True, stdout
-                    return False, stderr
+                    full = disk_full_summary(guest.name, f"{stdout}\n{stderr}")
+                    return False, f"{full}\n{stderr}" if full else stderr
             except Exception as e:
                 return False, str(e)
 
@@ -2808,6 +2898,11 @@ def apply_updates(guest, dist_upgrade=False):
                     node = g.get("node")
                     break
             if node:
+                low_space = check_guest_disk_space(
+                    guest.name, lambda: client.exec_guest_agent(node, guest.vmid, DISK_FREE_CMD, timeout=30)[0]
+                )
+                if low_space:
+                    return False, low_space
                 # Streamed through a log file in the guest: plain guest-exec
                 # returns output only when the process exits and capped this
                 # run at its default 120 s, so a slow apt run was reported as
@@ -2830,6 +2925,9 @@ def apply_updates(guest, dist_upgrade=False):
                     except Exception:
                         pass
                     return True, output
+                full = disk_full_summary(guest.name, output)
+                if full:
+                    return False, f"{full}\n{output}"
                 if exit_code is None:
                     return False, output or "The command did not complete"
                 return False, output or f"Exit code {exit_code}"
