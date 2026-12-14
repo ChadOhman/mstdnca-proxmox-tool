@@ -10,7 +10,7 @@ who pin a version with `--version`.
 | Version | Supported |
 | --- | --- |
 | `main` | yes |
-| latest release (`v0.2.1`) | yes |
+| latest release (`v0.3.0`) | yes |
 | older releases | no — upgrade |
 
 ## Reporting a vulnerability
