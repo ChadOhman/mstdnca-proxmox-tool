@@ -174,7 +174,7 @@ def detail(host_id):
                                    AuditLog.timestamp >= cutoff)
                            .order_by(AuditLog.timestamp.desc())
                            .limit(25).all())
-        credentials = Credential.query.order_by(Credential.name).all()
+        credentials = Credential.query.filter_by(revealable=False).order_by(Credential.name).all()
         return render_template(
             "host_detail.html",
             host=host,
@@ -216,7 +216,7 @@ def detail(host_id):
                    .order_by(AuditLog.timestamp.desc())
                    .limit(25).all())
 
-    credentials = Credential.query.order_by(Credential.name).all()
+    credentials = Credential.query.filter_by(revealable=False).order_by(Credential.name).all()
     return render_template(
         "host_detail.html",
         host=host,

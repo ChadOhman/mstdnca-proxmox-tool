@@ -1,8 +1,9 @@
-from flask import Blueprint, flash, redirect, request, url_for
+from flask import Blueprint, flash, jsonify, redirect, request, url_for
 from flask_login import current_user, login_required
 
 from auth.audit import log_action
 from auth.credential_store import encrypt
+from core import root_passwords
 from models import Credential, Guest, ProxmoxHost, db
 
 bp = Blueprint("credentials", __name__)
@@ -99,6 +100,9 @@ def edit(cred_id):
         if new_value:
             cred.auth_type = auth_type
             cred.encrypted_value = encrypt(new_value)
+            # Only a password can stay readable: a private key never is.
+            if auth_type != "password":
+                cred.revealable = False
 
     # Update sudo password (blank = clear it)
     sudo_password = request.form.get("sudo_password", "").strip()
@@ -119,10 +123,35 @@ def edit(cred_id):
     return redirect(url_for("security.index"))
 
 
+@bp.route("/<int:cred_id>/reveal", methods=["POST"])
+def reveal(cred_id):
+    """Show a root password saved at container creation. Nothing else is readable.
+
+    Reached from the Credentials tab, so it also covers a saved password whose
+    guest has since been removed from the tool. Logged before the value leaves.
+    """
+    cred = Credential.query.get_or_404(cred_id)
+    try:
+        password = root_passwords.reveal(cred)
+    except root_passwords.RevealError as e:
+        return jsonify({"error": e.message}), e.status
+
+    log_action("credential_reveal", "credential", resource_id=cred.id, resource_name=cred.name,
+               details={"via": "credentials"})
+    db.session.commit()
+
+    response = jsonify({"username": cred.username, "password": password})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @bp.route("/<int:cred_id>/set-default", methods=["POST"])
 def set_default(cred_id):
-    Credential.query.filter_by(is_default=True).update({"is_default": False})
     cred = Credential.query.get_or_404(cred_id)
+    if cred.revealable:
+        flash("A saved root password cannot be the default credential.", "error")
+        return redirect(url_for("security.index"))
+    Credential.query.filter_by(is_default=True).update({"is_default": False})
     cred.is_default = True
     log_action("credential_set_default", "credential", resource_id=cred.id, resource_name=cred.name)
     db.session.commit()
@@ -153,6 +182,7 @@ def delete(cred_id):
         return redirect(url_for("security.index"))
 
     log_action("credential_delete", "credential", resource_id=cred.id, resource_name=name)
+    Guest.query.filter_by(root_credential_id=cred.id).update({"root_credential_id": None})
     db.session.delete(cred)
     db.session.commit()
     flash(f"Credential '{name}' deleted.", "warning")

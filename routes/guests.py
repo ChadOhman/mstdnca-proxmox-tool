@@ -3,13 +3,13 @@ import json
 import logging
 from datetime import datetime
 
-from flask import Blueprint, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, flash, jsonify, redirect, render_template, request, session, url_for
 from flask_login import current_user, login_required
 
 from auth.audit import log_action
 from auth.credential_store import decrypt
 from clients.proxmox_api import ProxmoxClient
-from core import guest_create
+from core import guest_create, root_passwords
 from core.errors import describe_exception
 from core.guest_create import GuestCreateError
 from models import AuditLog, Credential, Guest, GuestService, ProxmoxHost, Setting, Tag, UpdatePackage, db
@@ -185,7 +185,7 @@ def index():
     guests = query.order_by(Guest.name).all()
 
     hosts = ProxmoxHost.query.all()
-    credentials = Credential.query.all()
+    credentials = Credential.query.filter_by(revealable=False).all()
     tags = Tag.query.order_by(Tag.name).all()
 
     # Fetch UniFi clients for MAC-based IP enrichment
@@ -302,6 +302,7 @@ _CREATE_FORM_DEFAULTS = {
     "cpu": guest_create.VM_CPU_TYPES[0],
     "bios": "seabios",
     "agent": "on",
+    "save_password": "on",
 }
 
 # Memory (MiB) and disk (GiB) a guest of each type starts from.
@@ -362,7 +363,8 @@ def _resolve_create_credential(form):
             credential = db.session.get(Credential, int(raw_id))
         except (TypeError, ValueError):
             credential = None
-        if credential is None:
+        # A saved root password is another guest's secret, not a credential to connect with.
+        if credential is None or credential.revealable:
             raise GuestCreateError("Invalid credential selection.")
 
     if form.get("guest_type") != "ct" or not form.get("authorize_credential"):
@@ -389,7 +391,7 @@ def _resolve_create_credential(form):
 
 
 def _register_created_guest(job, client, *, host_id, vmid, name, guest_type, tag_ids,
-                            credential_id, ip_address, started):
+                            credential_id, ip_address, started, root_credential_id=None):
     """Give a freshly created guest its row. Runs in the task poller on success."""
     guest = Guest.query.filter_by(proxmox_host_id=host_id, vmid=vmid).first()
     if guest is None:
@@ -397,12 +399,19 @@ def _register_created_guest(job, client, *, host_id, vmid, name, guest_type, tag
                       connection_method="auto")
         db.session.add(guest)
     else:
-        # A row left behind by a destroyed guest that once used this VMID.
+        # A row left behind by a destroyed guest that once used this VMID. Its
+        # saved root password belonged to that guest, not to the new one.
         guest.clear_stale_data()
         guest.name = name
         guest.guest_type = guest_type
+        stale_root = guest.root_credential_id
+        if stale_root is not None and stale_root != root_credential_id:
+            guest.root_credential_id = None
+            db.session.flush()
+            root_passwords.discard(stale_root)
     guest.ip_address = ip_address
     guest.credential_id = credential_id
+    guest.root_credential_id = root_credential_id
     guest.mac_address = client.get_guest_mac(job.node, vmid, guest_type)
     guest.power_state = "running" if started else "stopped"
     guest.lock_reason = None
@@ -410,6 +419,33 @@ def _register_created_guest(job, client, *, host_id, vmid, name, guest_type, tag
     db.session.commit()
     job.result_guest_id = guest.id
     job.append(f"\nAdded '{name}' to the guest list.\n")
+    if root_credential_id is not None:
+        job.append("Its root password is saved; an admin can look it up on the guest's page.\n")
+
+
+def _discard_root_password(job, client, *, root_credential_id):
+    """Drop the root password saved for a container Proxmox then refused to create."""
+    if root_passwords.discard(root_credential_id):
+        db.session.commit()
+
+
+def _save_root_password(req, form):
+    """Keep a new container's root password if the form asks for it.
+
+    Returns the new credential (added and flushed, not committed) or None. Runs
+    after Proxmox has accepted the task, so a failure here must not look like a
+    failed creation: it is reported and the container goes ahead without it.
+    """
+    password = req.params.get("password") if req.guest_type == "ct" else None
+    if not password or not form.get("save_password"):
+        return None
+    try:
+        return root_passwords.save(req.name, req.vmid, password)
+    except Exception:
+        logger.exception("Could not save the root password of new container %s", req.vmid)
+        db.session.rollback()
+        flash("The container is being created, but its root password could not be saved.", "warning")
+        return None
 
 
 def _submit_create(host, options):
@@ -441,8 +477,14 @@ def _submit_create(host, options):
         flash(f"Could not create the {kind}: {result}.", "error")
         return None
 
+    root_credential = _save_root_password(req, form)
+    root_credential_id = root_credential.id if root_credential else None
+    if root_credential is not None:
+        log_action("credential_add", "credential", resource_id=root_credential.id,
+                   resource_name=root_credential.name, details={"source": "guest_create"})
     log_action("guest_create", "guest", resource_name=req.name,
-               details={**req.summary, "host": host.name, "node": node})
+               details={**req.summary, "host": host.name, "node": node,
+                        "root_password_saved": root_credential is not None})
     db.session.commit()
 
     from routes.api import start_create_job
@@ -454,6 +496,11 @@ def _submit_create(host, options):
             tag_ids=[t.id for t in tags],
             credential_id=credential.id if credential else None,
             ip_address=req.ip_address, started=req.start,
+            root_credential_id=root_credential_id,
+        ),
+        on_failure=(
+            functools.partial(_discard_root_password, root_credential_id=root_credential_id)
+            if root_credential_id is not None else None
         ),
     )
     return redirect(url_for("api.create_task_progress", host_id=host.id, vmid=req.vmid))
@@ -511,7 +558,7 @@ def create():
         values=values,
         selected_tag_ids=selected_tag_ids,
         tags=Tag.query.order_by(Tag.name).all(),
-        credentials=Credential.query.order_by(Credential.name).all(),
+        credentials=Credential.query.filter_by(revealable=False).order_by(Credential.name).all(),
         os_types=guest_create.VM_OS_TYPES,
         cpu_types=guest_create.VM_CPU_TYPES,
         bios_types=guest_create.VM_BIOS_TYPES,
@@ -528,7 +575,7 @@ def detail(guest_id):
     if denied:
         return denied
 
-    credentials = Credential.query.all()
+    credentials = Credential.query.filter_by(revealable=False).all()
     tags = Tag.query.order_by(Tag.name).all()
 
     # Fetch replication info, snapshots, backups, and available nodes if guest has a Proxmox host
@@ -1360,6 +1407,34 @@ def restore_backup(guest_id, volid):
         flash(f"Failed to restore backup: {upid}", "error")
 
     return redirect(url_for("guests.detail", guest_id=guest.id))
+
+
+@bp.route("/<int:guest_id>/root-password", methods=["POST"])
+@login_required
+def reveal_root_password(guest_id):
+    """Show an admin the root password saved when this container was created.
+
+    POST, never GET: the value must not land in history, logs or a cache, and
+    every call is written to the audit log before the password leaves.
+    """
+    if not current_user.is_admin:
+        return jsonify({"error": "Only admins can view a saved root password."}), 403
+    guest = Guest.query.get_or_404(guest_id)
+    if not current_user.may_access_guest(guest):
+        return jsonify({"error": "You don't have permission to access this guest."}), 403
+    try:
+        password = root_passwords.reveal(guest.root_credential)
+    except root_passwords.RevealError as e:
+        return jsonify({"error": e.message}), e.status
+
+    credential = guest.root_credential
+    log_action("credential_reveal", "credential", resource_id=credential.id, resource_name=credential.name,
+               details={"guest": guest.name, "guest_id": guest.id, "via": "guest"})
+    db.session.commit()
+
+    response = jsonify({"username": credential.username, "password": password})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @bp.route("/<int:guest_id>/delete", methods=["POST"])
