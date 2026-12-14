@@ -19,6 +19,15 @@ and they answer different questions:
 
 A root password saved at container creation (``Credential.revealable``) is never
 an SSH credential and is never offered or accepted here.
+
+There is a third rule, for the Credentials pages rather than the pickers:
+
+* **Who may add, edit or delete a credential.**  ``can_manage_credentials``
+  (super admin) manages all of them.  ``can_manage_tag_credentials`` is the
+  self-service form: such a user manages only credentials whose tags are *all*
+  tags they hold, and must tag every credential they add with at least one of
+  their own.  "All", not "any": a credential shared with a second group is not
+  theirs alone to change.
 """
 
 from models import Credential, db
@@ -46,6 +55,25 @@ def may_assign(user, credential):
         return True
     allowed = {t.id for t in user.allowed_tags}
     return any(t.id in allowed for t in credential.tags)
+
+
+def may_manage(user, credential):
+    """May ``user`` edit or delete ``credential``?"""
+    if user.can_manage_credentials:
+        return True
+    if not user.can_manage_tag_credentials:
+        return False
+    # Never the default (it reaches every group's guests), a saved root
+    # password, or a credential with no tag limit.
+    if credential.revealable or credential.is_default or not credential.tags:
+        return False
+    allowed = {t.id for t in user.allowed_tags}
+    return all(t.id in allowed for t in credential.tags)
+
+
+def manageable_by(user):
+    """Credentials ``user`` may edit or delete, by name."""
+    return [c for c in Credential.query.order_by(Credential.name).all() if may_manage(user, c)]
 
 
 def assignable_by(user, target=None, keep_id=None):

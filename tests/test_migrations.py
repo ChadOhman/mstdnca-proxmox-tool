@@ -179,6 +179,26 @@ class TestCreateGuestsPermissionBackfill:
             assert User(username="_create_perm_none").can_create_guests is False
 
 
+class TestTagCredentialsPermissionMigration:
+    def test_legacy_roles_get_the_column_and_only_super_admin_gets_the_permission(self, legacy_db):
+        """Self-service credentials are new, so no existing role is granted them."""
+        app = _boot(legacy_db)
+
+        assert _role_perms(app, "super_admin")["can_manage_tag_credentials"]
+        for role_name in ("admin", "operator", "viewer", "moderator"):
+            assert not _role_perms(app, role_name)["can_manage_tag_credentials"]
+
+    def test_a_grant_survives_the_next_boot(self, legacy_db):
+        from models import Role, db
+
+        app = _boot(legacy_db)
+        with app.app_context():
+            Role.query.filter_by(name="operator").first().can_manage_tag_credentials = True
+            db.session.commit()
+
+        assert _role_perms(_boot(legacy_db), "operator")["can_manage_tag_credentials"]
+
+
 class TestSqlitePragmas:
     def test_file_database_gets_wal_and_foreign_keys(self, legacy_db):
         from models import db
