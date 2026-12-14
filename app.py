@@ -42,6 +42,37 @@ def _set_sqlite_pragmas(dbapi_connection, connection_record):
         cursor.close()
 
 
+def _read_git_version(base_dir, file_version):
+    """Return (short commit, branch, commit-is-the-release-tag) for the checkout at base_dir.
+
+    The release tags are annotated, so ``git rev-parse v1.2.3`` names the tag
+    object rather than the commit it points at; ``^{commit}`` peels it.  Without
+    that, a checkout sitting exactly on the release was reported as ahead of it.
+    A checkout that is not a git repository, or has no such tag, is not a match.
+    """
+    import subprocess
+
+    def _git(*args):
+        return subprocess.check_output(
+            ["git", *args], cwd=base_dir, stderr=subprocess.DEVNULL, timeout=5
+        ).decode().strip()
+
+    try:
+        git_commit = _git("rev-parse", "HEAD")
+        git_branch = _git("rev-parse", "--abbrev-ref", "HEAD")
+        short_commit = _git("rev-parse", "--short", "HEAD")
+    except Exception:
+        return "", "", False
+
+    version_matches_tag = False
+    if file_version != "unknown":
+        try:
+            version_matches_tag = _git("rev-parse", f"v{file_version}^{{commit}}") == git_commit
+        except Exception:
+            version_matches_tag = False
+    return short_commit, git_branch, version_matches_tag
+
+
 def create_app(test_config=None):
     app = Flask(__name__, template_folder="templates", static_folder="static")
     app.config.from_object(Config)
@@ -120,31 +151,7 @@ def create_app(test_config=None):
             file_version = f.read().strip()
 
     # Read git info for branch-based deployments
-    import subprocess
-    git_commit = ""
-    git_branch = ""
-    version_matches_tag = False
-    try:
-        git_commit = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=BASE_DIR, stderr=subprocess.DEVNULL, timeout=5
-        ).decode().strip()
-        git_branch = subprocess.check_output(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-            cwd=BASE_DIR, stderr=subprocess.DEVNULL, timeout=5
-        ).decode().strip()
-        # Check if current commit is tagged with the VERSION file's version
-        if file_version != "unknown":
-            try:
-                tag_commit = subprocess.check_output(
-                    ["git", "rev-parse", "--short", f"v{file_version}"],
-                    cwd=BASE_DIR, stderr=subprocess.DEVNULL, timeout=5
-                ).decode().strip()
-                version_matches_tag = (tag_commit == git_commit)
-            except Exception:
-                version_matches_tag = False
-    except Exception:
-        pass
+    git_commit, git_branch, version_matches_tag = _read_git_version(BASE_DIR, file_version)
 
     # If current commit doesn't match the VERSION tag, we're ahead of the release
     if version_matches_tag:
