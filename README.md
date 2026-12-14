@@ -186,6 +186,8 @@ Guests not managed by Proxmox (e.g. bare-metal servers) can be added manually un
 
 Under **Credentials** (super admin only), add SSH credentials (password or private key) that will be used to connect to your guests. You can assign a specific credential to each guest, or set one as the default.
 
+A credential can be **limited to tags**. A limited credential is only used on guests and hosts carrying one of those tags, and a user below admin tier can only pick a credential that shares a tag with them. A credential without tags can be used anywhere but only admins can assign it. This keeps one group's secret from being sent to another group's machine: give each group its own key-based credential and tag it. The default credential cannot be limited, because it is used on every guest that has no credential of its own.
+
 ### Discord Notifications
 
 1. In Discord, create a webhook for the channel you want alerts in: **Channel Settings > Integrations > Webhooks > New Webhook**, then copy the webhook URL

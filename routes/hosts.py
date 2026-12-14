@@ -8,8 +8,9 @@ from flask_login import current_user, login_required
 from auth.audit import log_action
 from auth.credential_store import encrypt
 from clients.proxmox_api import ProxmoxClient
+from core import credential_scope
 from core.scanner import apt_upgrade_command
-from models import AuditLog, Credential, Guest, HostUpdatePackage, ProxmoxHost, Tag, db
+from models import AuditLog, Guest, HostUpdatePackage, ProxmoxHost, Tag, db
 
 # In-memory state for SSH-based apt apply jobs
 _apply_jobs = {}   # host_id -> {"log": [], "running": bool, "success": bool|None, "cancelled": bool}
@@ -174,7 +175,7 @@ def detail(host_id):
                                    AuditLog.timestamp >= cutoff)
                            .order_by(AuditLog.timestamp.desc())
                            .limit(25).all())
-        credentials = Credential.query.filter_by(revealable=False).order_by(Credential.name).all()
+        credentials = credential_scope.assignable_by(current_user, target=host, keep_id=host.ssh_credential_id)
         return render_template(
             "host_detail.html",
             host=host,
@@ -216,7 +217,7 @@ def detail(host_id):
                    .order_by(AuditLog.timestamp.desc())
                    .limit(25).all())
 
-    credentials = Credential.query.filter_by(revealable=False).order_by(Credential.name).all()
+    credentials = credential_scope.assignable_by(current_user, target=host, keep_id=host.ssh_credential_id)
     return render_template(
         "host_detail.html",
         host=host,
@@ -1115,17 +1116,15 @@ def apply_all_status():
 def set_ssh_credential(host_id):
     """Save (or clear) the SSH credential linked to this host."""
     host = ProxmoxHost.query.get_or_404(host_id)
-    credential_id = request.form.get("credential_id", "").strip()
-    if credential_id:
-        try:
-            cred_id = int(credential_id)
-        except ValueError:
-            flash("Invalid credential ID.", "error")
-            return redirect(url_for("hosts.detail", host_id=host_id))
-        cred = Credential.query.get(cred_id)
-        if not cred:
-            flash("Credential not found.", "error")
-            return redirect(url_for("hosts.detail", host_id=host_id))
+    try:
+        cred = credential_scope.resolve(
+            current_user, request.form.get("credential_id", ""), host.tags,
+            current_id=host.ssh_credential_id, noun="hosts",
+        )
+    except credential_scope.ScopeError as e:
+        flash(e.message, "error")
+        return redirect(url_for("hosts.detail", host_id=host_id))
+    if cred is not None:
         host.ssh_credential_id = cred.id
         log_action("host_set_ssh_credential", "host", resource_id=host.id, resource_name=host.name,
                    details={"credential": cred.name})

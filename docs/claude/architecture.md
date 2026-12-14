@@ -86,6 +86,8 @@ Local login → Cloudflare Access JWT (`auth/cloudflare_access.py`) → Local ne
 
 Fernet symmetric encryption (`auth/credential_store.py`), key at `/etc/mstdnca/secret.key`. Fernet instance cached at module level with thread-safe double-checked locking.
 
+**Tag limits.** A credential can carry tags (`credential_tags`). `Guest.credential` and `ProxmoxHost.ssh_credential` are properties that return the assigned credential only when it may be used there (`Credential.usable_on`); the raw links are `assigned_credential` / `assigned_ssh_credential`. Always connect through the properties. `core/credential_scope.py` decides who may pick which credential on a form: admins any, everyone else only one sharing a tag with them, so an untagged credential is admin-only to assign.
+
 ## Frontend
 
 Jinja2 templates with Bootstrap 5.3.3 dark theme + xterm.js, all from CDN. Single `static/style.css` plus `static/esc.js` (shared `escHtml` helper).

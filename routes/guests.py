@@ -9,7 +9,7 @@ from flask_login import current_user, login_required
 from auth.audit import log_action
 from auth.credential_store import decrypt
 from clients.proxmox_api import ProxmoxClient
-from core import guest_create, root_passwords
+from core import credential_scope, guest_create, root_passwords
 from core.errors import describe_exception
 from core.guest_create import GuestCreateError
 from models import AuditLog, Credential, Guest, GuestService, ProxmoxHost, Setting, Tag, UpdatePackage, db
@@ -185,7 +185,7 @@ def index():
     guests = query.order_by(Guest.name).all()
 
     hosts = ProxmoxHost.query.all()
-    credentials = Credential.query.filter_by(revealable=False).all()
+    credentials = credential_scope.assignable_by(current_user)
     tags = Tag.query.order_by(Tag.name).all()
 
     # Fetch UniFi clients for MAC-based IP enrichment
@@ -257,15 +257,8 @@ def add():
             )
             return redirect(url_for("guests.index"))
 
-    cred_id = request.form.get("credential_id")
-    if cred_id:
-        try:
-            guest.credential_id = int(cred_id)
-        except (TypeError, ValueError):
-            flash("Invalid credential selection.", "error")
-            return redirect(url_for("guests.index"))
-
-    # Assign tags
+    # Tags first: they decide which credentials may be used on this guest.
+    tags = []
     tag_ids = request.form.getlist("tag_ids")
     if tag_ids:
         try:
@@ -274,6 +267,15 @@ def add():
             flash("Invalid tag selection.", "error")
             return redirect(url_for("guests.index"))
         tags = Tag.query.filter(Tag.id.in_(tag_id_ints)).all()
+
+    try:
+        credential = credential_scope.resolve(current_user, request.form.get("credential_id"), tags)
+    except credential_scope.ScopeError as e:
+        flash(e.message, "error")
+        return redirect(url_for("guests.index"))
+
+    guest.credential_id = credential.id if credential else None
+    if tags:
         guest.tags = tags
 
     db.session.add(guest)
@@ -350,22 +352,19 @@ def _resolve_create_tags(form):
     return tags
 
 
-def _resolve_create_credential(form):
+def _resolve_create_credential(form, tags):
     """Credential the tool should use for the new guest, and any key to authorize.
+
+    ``tags`` are the tags the new guest will carry: a credential limited to
+    tags is only accepted for a guest that gets one of them.
 
     Returns ``(credential_or_None, [public_key_line, ...])``.  The key list is
     filled when the form asks to authorize the credential's key in a container.
     """
-    credential = None
-    raw_id = (form.get("credential_id") or "").strip()
-    if raw_id:
-        try:
-            credential = db.session.get(Credential, int(raw_id))
-        except (TypeError, ValueError):
-            credential = None
-        # A saved root password is another guest's secret, not a credential to connect with.
-        if credential is None or credential.revealable:
-            raise GuestCreateError("Invalid credential selection.")
+    try:
+        credential = credential_scope.resolve(current_user, form.get("credential_id"), tags)
+    except credential_scope.ScopeError as e:
+        raise GuestCreateError(e.message) from None
 
     if form.get("guest_type") != "ct" or not form.get("authorize_credential"):
         return credential, []
@@ -457,7 +456,7 @@ def _submit_create(host, options):
     form = request.form
     try:
         tags = _resolve_create_tags(form)
-        credential, extra_keys = _resolve_create_credential(form)
+        credential, extra_keys = _resolve_create_credential(form, tags)
         req = guest_create.build_create_request(
             form, options, tag_names=[t.name for t in tags], extra_ssh_keys=extra_keys,
         )
@@ -558,7 +557,7 @@ def create():
         values=values,
         selected_tag_ids=selected_tag_ids,
         tags=Tag.query.order_by(Tag.name).all(),
-        credentials=Credential.query.filter_by(revealable=False).order_by(Credential.name).all(),
+        credentials=credential_scope.assignable_by(current_user),
         os_types=guest_create.VM_OS_TYPES,
         cpu_types=guest_create.VM_CPU_TYPES,
         bios_types=guest_create.VM_BIOS_TYPES,
@@ -575,7 +574,7 @@ def detail(guest_id):
     if denied:
         return denied
 
-    credentials = Credential.query.filter_by(revealable=False).all()
+    credentials = credential_scope.assignable_by(current_user, target=guest, keep_id=guest.credential_id)
     tags = Tag.query.order_by(Tag.name).all()
 
     # Fetch replication info, snapshots, backups, and available nodes if guest has a Proxmox host
@@ -653,18 +652,8 @@ def edit(guest_id):
         flash("Permission denied.", "error")
         return redirect(url_for("guests.detail", guest_id=guest.id))
 
-    guest.connection_method = request.form.get("connection_method", "ssh")
-    guest.auto_update = "auto_update" in request.form
-    guest.require_snapshot = request.form.get("require_snapshot", "inherit")
-
-    cred_id = request.form.get("credential_id")
-    try:
-        guest.credential_id = int(cred_id) if cred_id else None
-    except (TypeError, ValueError):
-        flash("Invalid credential selection.", "error")
-        return redirect(url_for("guests.detail", guest_id=guest.id))
-
-    # Update tags
+    # Tags first: they decide which credentials may be used on this guest.
+    tags = []
     tag_ids = request.form.getlist("tag_ids")
     if tag_ids:
         try:
@@ -673,9 +662,20 @@ def edit(guest_id):
             flash("Invalid tag selection.", "error")
             return redirect(url_for("guests.detail", guest_id=guest.id))
         tags = Tag.query.filter(Tag.id.in_(parsed_tag_ids)).all()
-        guest.tags = tags
-    else:
-        guest.tags = []
+
+    try:
+        credential = credential_scope.resolve(
+            current_user, request.form.get("credential_id"), tags, current_id=guest.credential_id,
+        )
+    except credential_scope.ScopeError as e:
+        flash(e.message, "error")
+        return redirect(url_for("guests.detail", guest_id=guest.id))
+
+    guest.connection_method = request.form.get("connection_method", "ssh")
+    guest.auto_update = "auto_update" in request.form
+    guest.require_snapshot = request.form.get("require_snapshot", "inherit")
+    guest.credential_id = credential.id if credential else None
+    guest.tags = tags
 
     log_action("guest_edit", "guest", resource_id=guest.id, resource_name=guest.name)
     db.session.commit()

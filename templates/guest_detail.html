@@ -104,7 +104,12 @@
                     <tr><td class="text-muted">VMID</td><td>{{ guest.vmid or 'N/A' }}</td></tr>
                     <tr><td class="text-muted">Host</td><td>{{ guest.proxmox_host.name if guest.proxmox_host else 'Standalone' }}</td></tr>
                     <tr><td class="text-muted">Connection</td><td>{{ guest.connection_method }}</td></tr>
-                    <tr><td class="text-muted">Credential</td><td>{{ guest.credential.name if guest.credential else 'Default' }}</td></tr>
+                    <tr><td class="text-muted">Credential</td><td>
+                        {%- if guest.credential %}{{ guest.credential.name }}
+                        {%- elif guest.assigned_credential %}Default
+                        <div class="small text-warning" role="status"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> {{ guest.assigned_credential.name }} is assigned but not used: it is limited to guests tagged {{ guest.assigned_credential.tags|map(attribute='name')|sort|join(' or ') }}.</div>
+                        {%- else %}Default{% endif -%}
+                    </td></tr>
                     {% if guest.root_credential and guest.root_credential.revealable and current_user.is_admin %}
                     <tr>
                         <td class="text-muted">Root password</td>
@@ -160,7 +165,7 @@
                         <select class="form-select form-select-sm" name="credential_id">
                             <option value="">Use default</option>
                             {% for cred in credentials %}
-                            <option value="{{ cred.id }}" {{ 'selected' if guest.credential_id == cred.id }}>{{ cred.name }}</option>
+                            <option value="{{ cred.id }}" {{ 'selected' if guest.credential_id == cred.id }}>{{ cred.name }}{% if cred.tags %} — {{ cred.scope_label }}{% endif %}</option>
                             {% endfor %}
                         </select>
                     </div>

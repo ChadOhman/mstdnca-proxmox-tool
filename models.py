@@ -60,6 +60,14 @@ host_tags = db.Table(
     db.Column("tag_id", db.Integer, db.ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True),
 )
 
+# Association table: which tags an SSH credential is limited to.  A credential
+# with no rows here is not limited (see Credential.usable_on).
+credential_tags = db.Table(
+    "credential_tags",
+    db.Column("credential_id", db.Integer, db.ForeignKey("credentials.id", ondelete="CASCADE"), primary_key=True),
+    db.Column("tag_id", db.Integer, db.ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True),
+)
+
 
 class Role(db.Model):
     __tablename__ = "roles"
@@ -501,7 +509,9 @@ class ProxmoxHost(db.Model):
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
     guests = db.relationship("Guest", backref="proxmox_host", lazy=True, cascade="all, delete-orphan")
-    ssh_credential = db.relationship("Credential", foreign_keys=[ssh_credential_id])
+    # What an admin picked.  Read ``ssh_credential`` to connect: it also applies
+    # the credential's tag limit.
+    assigned_ssh_credential = db.relationship("Credential", foreign_keys=[ssh_credential_id])
     tags = db.relationship("Tag", secondary=host_tags, backref="hosts")
     host_update_packages = db.relationship(
         "HostUpdatePackage", backref="host", lazy=True, cascade="all, delete-orphan"
@@ -513,6 +523,22 @@ class ProxmoxHost(db.Model):
     @property
     def is_pbs(self):
         return self.host_type == "pbs"
+
+    @property
+    def ssh_credential(self):
+        """The SSH credential the tool may use for this host, or None.
+
+        The assigned credential, unless it is limited to tags this host does
+        not carry (the host-side twin of ``Guest.credential``).
+        """
+        credential = self.assigned_ssh_credential
+        if credential is not None and not credential.usable_on(self):
+            return None
+        return credential
+
+    @ssh_credential.setter
+    def ssh_credential(self, value):
+        self.assigned_ssh_credential = value
 
     def pending_updates(self):
         return [u for u in self.host_update_packages if u.status == "pending"]
@@ -539,7 +565,31 @@ class Credential(db.Model):
     revealable = db.Column(db.Boolean, default=False, nullable=False, server_default="0")
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
-    guests = db.relationship("Guest", backref="credential", lazy=True, foreign_keys="Guest.credential_id")
+    # Guests this credential is assigned to.  ``Guest.assigned_credential`` is
+    # the other side; ``Guest.credential`` is what the tool may actually use.
+    guests = db.relationship(
+        "Guest", backref="assigned_credential", lazy=True, foreign_keys="Guest.credential_id"
+    )
+    # Tags this credential is limited to.  Empty means it is not limited.
+    tags = db.relationship("Tag", secondary=credential_tags, backref="credentials")
+
+    def usable_on(self, target):
+        """May the tool connect to ``target`` (a guest or a host) with this credential?
+
+        A credential with tags is limited to guests and hosts carrying at least
+        one of them, so a secret set up for one group is never sent to a
+        machine outside it.  A credential without tags is not limited.
+        """
+        if not self.tags:
+            return True
+        wanted = {t.id for t in self.tags}
+        return any(t.id in wanted for t in target.tags)
+
+    @property
+    def scope_label(self):
+        """ "pixelfed only" for a credential limited to tags, else an empty string."""
+        names = sorted(t.name for t in self.tags)
+        return f"{', '.join(names)} only" if names else ""
 
     def __repr__(self):
         return f"<Credential {self.name}>"
@@ -608,6 +658,24 @@ class Guest(db.Model):
     root_credential = db.relationship(
         "Credential", foreign_keys=[root_credential_id], backref=db.backref("root_of_guests", lazy=True)
     )
+
+    @property
+    def credential(self):
+        """The SSH credential the tool may use for this guest, or None.
+
+        This is the assigned credential (``assigned_credential``), unless that
+        credential is limited to tags this guest does not carry.  Every
+        connection path reads this, so a tag limit holds even when the guest's
+        tags or the credential's tags changed after it was assigned.
+        """
+        credential = self.assigned_credential
+        if credential is not None and not credential.usable_on(self):
+            return None
+        return credential
+
+    @credential.setter
+    def credential(self, value):
+        self.assigned_credential = value
 
     def pending_updates(self):
         return [u for u in self.updates if u.status == "pending"]
