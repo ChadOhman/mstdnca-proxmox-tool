@@ -531,13 +531,21 @@ def _run_second_guest_sync(guest, user, app_dir, log, branch=""):
         log(f"[VM2] No IP address configured for '{guest.name}'")
         return False
 
+    from apps.mastodon_patch import reapply_patch_after_upgrade, remove_patch_for_upgrade
+
     pull_cmd = f"git pull origin {branch}" if branch else "git pull"
 
     try:
         with SSHClient.from_credential(guest.ip_address, credential) as ssh:
+            # Take the Donate link patch out so it is reapplied to the new code
+            # instead of riding the stash (see remove_patch_for_upgrade).
+            patch_token = remove_patch_for_upgrade(ssh, user, app_dir, log, prefix="[VM2] ")
+
             log("--- [VM2] git stash ---")
             ok, stashed = _git_stash(ssh, user, app_dir, log, prefix="[VM2] ")
             if not ok:
+                if patch_token:
+                    reapply_patch_after_upgrade(ssh, user, app_dir, patch_token, log, prefix="[VM2] ")
                 return False
 
             log(f"--- [VM2] {pull_cmd} ---")
@@ -550,11 +558,16 @@ def _run_second_guest_sync(guest, user, app_dir, log, branch=""):
                 if stashed:
                     log("--- [VM2] git stash pop (restoring local changes after failure) ---")
                     _git_stash_pop(ssh, user, app_dir, log, prefix="[VM2] ")
+                if patch_token:
+                    reapply_patch_after_upgrade(ssh, user, app_dir, patch_token, log, prefix="[VM2] ")
                 return False
 
             if stashed:
                 log("--- [VM2] git stash pop ---")
                 _git_stash_pop(ssh, user, app_dir, log, prefix="[VM2] ")
+
+            if patch_token:
+                reapply_patch_after_upgrade(ssh, user, app_dir, patch_token, log, prefix="[VM2] ")
 
             log("--- [VM2] Ensuring runtime versions (Ruby / Bundler / Node.js) ---")
             if not _remediate_environment(ssh, user, app_dir, log):
@@ -1282,8 +1295,11 @@ def run_mastodon_upgrade(log_callback=None, skip_protection=False):
     # --- Step 3: SSH upgrade sequence ---
     log("=== Step 3: Connecting to Mastodon guest via SSH ===")
 
+    from apps.mastodon_patch import reapply_patch_after_upgrade, remove_patch_for_upgrade
+
     env_swapped = False
     stash_pending = False
+    patch_token = None  # set while the Donate link patch is out of the tree and owed back
     deployed_version = ""
 
     def _restore_env(ssh):
@@ -1300,12 +1316,15 @@ def run_mastodon_upgrade(log_callback=None, skip_protection=False):
         return ok
 
     def _abort(ssh, restore_env=True):
-        """Undo the stash / env swap, then build the failure return value."""
-        nonlocal stash_pending
+        """Undo the stash / patch removal / env swap, then build the failure return value."""
+        nonlocal stash_pending, patch_token
         if stash_pending:
             log("--- git stash pop (restoring local changes after failure) ---")
             _git_stash_pop(ssh, user, app_dir, log)
             stash_pending = False
+        if patch_token:
+            reapply_patch_after_upgrade(ssh, user, app_dir, patch_token, log)
+            patch_token = None
         if restore_env and env_swapped:
             _restore_env(ssh)
         return False, "\n".join(log_lines)
@@ -1341,11 +1360,16 @@ def run_mastodon_upgrade(log_callback=None, skip_protection=False):
                 log("  git add <file> && git commit   # if you resolved the conflict manually")
                 return False, "\n".join(log_lines)
 
+            # Take the Donate link patch out (if it is applied) so it is reapplied
+            # to the new code after the pull instead of riding the stash, where a
+            # conflict would keep the old copy of the navigation files.
+            patch_token = remove_patch_for_upgrade(ssh, user, app_dir, log)
+
             # 2a. git stash
             log("--- git stash ---")
             ok, stashed = _git_stash(ssh, user, app_dir, log)
             if not ok:
-                return False, "\n".join(log_lines)
+                return _abort(ssh, restore_env=False)
             stash_pending = stashed
 
             # 2b. Swap .env.production to direct DB
@@ -1382,6 +1406,12 @@ def run_mastodon_upgrade(log_callback=None, skip_protection=False):
                     stash_pending = False
                 else:
                     log("WARNING: git stash pop returned non-zero (may be no stash to pop)")
+
+            # Put the Donate link patch back on top of the new code, before the
+            # asset build. A patch that no longer fits is skipped with a warning.
+            if patch_token:
+                reapply_patch_after_upgrade(ssh, user, app_dir, patch_token, log)
+                patch_token = None
 
             # 2e. Ensure Ruby / Bundler / Node.js meet the target's requirements.
             # Runs after git pull so .ruby-version, Gemfile.lock and package.json
@@ -1508,13 +1538,15 @@ def run_mastodon_upgrade(log_callback=None, skip_protection=False):
 
     except Exception as e:
         log(f"SSH ERROR: {e}")
-        # Reconnect to restore .env.production and pop the stash if we owe either.
-        if env_swapped or stash_pending:
+        # Reconnect to restore .env.production, pop the stash and put the Donate
+        # link patch back if we owe any of them.
+        if env_swapped or stash_pending or patch_token:
             try:
                 with SSHClient.from_credential(mastodon_guest.ip_address, credential) as ssh:
                     _abort(ssh)
             except Exception:
-                log("WARNING: Could not restore .env.production / pop the stash after failure")
+                log("WARNING: Could not restore .env.production / pop the stash / reapply the "
+                    "Donate link patch after failure")
         return False, "\n".join(log_lines)
 
     # --- Step 4: Sync code to second Mastodon app guest (if configured) ---

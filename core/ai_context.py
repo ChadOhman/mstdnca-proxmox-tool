@@ -72,7 +72,11 @@ def build_system_prompt(user, page_context=None):
     if user.can_view_ipmi:
         permissions.append("read hosts' BMC hardware status (IPMI)")
     if user.can_manage_ipmi:
-        permissions.append("physical host power control through IPMI")
+        if user.is_admin:
+            permissions.append("physical host power control through IPMI")
+        else:
+            permissions.append("physical host power control through IPMI, only on hosts carrying one of "
+                               "this user's tags")
 
     if permissions:
         parts.append("")

@@ -167,6 +167,15 @@ After editing: `systemctl daemon-reload && systemctl restart mstdnca-proxmox-too
 3. Click **Test Connection** to verify, then save
 4. Click **Discover Guests** to automatically import all VMs and CTs
 
+### Creating Guests
+
+**Guests > Create VM / CT** provisions a new guest on a Proxmox VE host and adds it to the guest list once Proxmox has finished:
+
+- **Container (CT)** — from a container template already downloaded to the node, with root disk, CPU/memory/swap, bridge + optional VLAN, DHCP or a static IPv4 address, and an optional root password and SSH public keys. Tick **Authorize that credential's public key for root** to let the tool's own key-based SSH credential log in straight away.
+- **Virtual Machine (VM)** — an empty VM with an optional installer ISO attached; install the OS from the Proxmox console. UEFI adds an EFI disk, and Windows OS types get SATA/e1000 hardware the installer can see without VirtIO drivers.
+
+The guest is created on the selected host's own node. Tags picked on the form are set in Proxmox too, so they survive the next **Discover Guests**. Requires the **Create Guests** role permission (admin-tier roles have it by default), and the Proxmox API user needs `VM.Allocate`, `Datastore.AllocateSpace`, `Datastore.Audit` and `SDN.Use` (plus `Sys.Audit` to list the node's bridges). A user below admin tier must pick at least one of their own tags, since tag scope is what lets them see the guest afterwards.
+
 ### Adding Standalone Guests
 
 Guests not managed by Proxmox (e.g. bare-metal servers) can be added manually under **Guests > Add Guest** with an IP address and SSH credential.
@@ -242,6 +251,21 @@ The upgrade process:
 
 Enable **automatic upgrades** to have this run whenever a new release is detected.
 
+## Mastodon Traffic Metrics
+
+With Prometheus configured, the Puma service page shows traffic at two levels:
+
+- **Traffic Breakdown** (Rails): requests by status code and the top `controller#action` endpoints with latency, share of Puma time and 5xx counts. It uses the Mastodon built-in exporter and needs **Detailed web metrics** turned on.
+- **Edge Traffic (nginx)**: requests, bandwidth, p50/p95 latency, and a breakdown by route group, client type (fediverse servers, apps, browsers, bots), proxy cache status and status code. It needs the **nginx Access Log Exporter** ([prometheus-nginxlog-exporter](https://github.com/martin-helmich/prometheus-nginxlog-exporter)) installed on the nginx guest from **Prometheus → Exporters**.
+
+Installing the nginx exporter:
+
+- adds `/etc/nginx/conf.d/mstdnca-metrics-log.conf`, which defines a JSON `log_format` and writes a separate log at `/var/log/nginx/mstdnca-metrics.log`. That log has no client IPs, referrers or cookies. nginx is checked with `nginx -t` before the reload, and the snippet is removed again if the check fails.
+- logs a warning for each `server`/`location` block that sets its own `access_log` (including `access_log off`). nginx doesn't inherit `access_log` into such blocks, so add `access_log /var/log/nginx/mstdnca-metrics.log mstdnca_metrics;` to each one you want counted.
+- groups paths and user agents into fixed sets (see `apps/nginxlog.py`) and labels sites by `$server_name`, so the number of Prometheus series stays bounded. The site picker on the card switches between vhosts on a shared proxy.
+
+Uninstalling removes the snippet, the log files and the exporter config. The new log is rotated by Debian's standard `/var/log/nginx/*.log` logrotate rule.
+
 ## Harmony Upgrades
 
 The **Applications > Harmony** page manages a [Harmony](https://docs.mony.lol/self-host/) chat server
@@ -288,6 +312,13 @@ Tags map to Proxmox guest tags and control which guests non-admin users can acce
 - Users can only see and manage guests that share their assigned tags
 - Admins and super admins see all guests regardless of tags
 - Untagged guests are accessible to admins only
+
+Hosts can carry the same tags (set on a host's page under **Tags**; hosts can be filtered by tag on the **Hosts** and **IPMI** pages). Host tags live only in this tool and decide who may power a host on and off:
+
+- Admins and super admins can power any host
+- A role below admin tier that has **Manage IPMI (Power Control)** can only power hosts that share one of the user's tags, on the IPMI page and through the AI assistant alike
+- Untagged hosts are admin-only for power control
+- Viewing hosts and their hardware health is not restricted by tags
 
 ### User Management
 

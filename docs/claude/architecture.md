@@ -28,6 +28,7 @@ The production worker class is `gevent` (`scripts/setup.sh` gunicorn `ExecStart`
 │   └── unifi_geoip.py      # GeoIP lookup for UniFi
 ├── core/                   # Business logic
 │   ├── scanner.py          # Guest/package scanning via SSH
+│   ├── guest_create.py     # Create-guest form validation -> Proxmox create parameters (pure, no I/O)
 │   ├── scheduler.py        # APScheduler background jobs
 │   ├── collaboration.py    # Presence tracking, terminal sharing
 │   └── notifier.py         # Webhook notifications
@@ -41,6 +42,7 @@ The production worker class is `gevent` (`scripts/setup.sh` gunicorn `ExecStart`
 │   ├── jitsi.py            # Jitsi Meet install/upgrades
 │   ├── jibri.py            # Jibri (Jitsi recording) upgrades
 │   ├── exporters.py        # Prometheus exporter upgrades
+│   ├── nginxlog.py         # nginx access-log exporter: managed log_format, route/UA grouping
 │   ├── prometheus_app.py   # Prometheus server upgrades
 │   ├── unpoller.py         # UnPoller upgrades
 │   └── backup.py           # App database backup
@@ -55,7 +57,7 @@ The production worker class is `gevent` (`scripts/setup.sh` gunicorn `ExecStart`
 
 One file per feature area in `routes/`:
 - `auth.py` — login/logout/change-password
-- `guests.py` — VM/CT CRUD with tag-based access filtering
+- `guests.py` — VM/CT CRUD with tag-based access filtering; `/guests/create` provisions a new CT/VM (gated by `can_create_guests`; the task is tracked by `routes/api.py::start_create_job`, which registers the `Guest` row when Proxmox reports success)
 - `hosts.py` — PVE/PBS host management
 - `terminal.py` — WebSocket SSH terminal (Flask-Sock), 1800s idle timeout
 - `security.py` — user/role/tag/session management, audit log, `_safe_int()` helper

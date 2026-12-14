@@ -141,6 +141,44 @@ class TestIpmiPermissionBackfill:
         assert not _role_perms(app2, "admin")["can_manage_ipmi"]
 
 
+class TestCreateGuestsPermissionBackfill:
+    def test_legacy_admin_tier_roles_get_can_create_guests(self, legacy_db):
+        """Upgrading must grant the new permission to super_admin and admin only."""
+        app = _boot(legacy_db)
+
+        for role_name in ("super_admin", "admin"):
+            assert _role_perms(app, role_name)["can_create_guests"], (
+                f"{role_name} did not get can_create_guests on upgrade"
+            )
+        for role_name in ("operator", "viewer", "moderator"):
+            assert not _role_perms(app, role_name)["can_create_guests"]
+
+    def test_backfill_is_one_time(self, legacy_db):
+        """An admin who removes the permission from a builtin role keeps it removed."""
+        from models import Role, db
+
+        app = _boot(legacy_db)
+        with app.app_context():
+            role = Role.query.filter_by(name="admin").first()
+            role.can_create_guests = False
+            db.session.commit()
+
+        app2 = _boot(legacy_db)
+        assert not _role_perms(app2, "admin")["can_create_guests"]
+
+    def test_user_property_follows_the_role(self, legacy_db):
+        from models import Role, User
+
+        app = _boot(legacy_db)
+        with app.app_context():
+            for role_name, expected in (("super_admin", True), ("admin", True), ("operator", False)):
+                role = Role.query.filter_by(name=role_name).first()
+                user = User(username=f"_create_perm_{role_name}", role_id=role.id)
+                user.role_obj = role
+                assert user.can_create_guests is expected
+            assert User(username="_create_perm_none").can_create_guests is False
+
+
 class TestSqlitePragmas:
     def test_file_database_gets_wal_and_foreign_keys(self, legacy_db):
         from models import db

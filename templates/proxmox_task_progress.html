@@ -1,12 +1,22 @@
 {% extends "base.html" %}
-{% block title %}{{ job.label }} — {{ guest.name }}{% endblock %}
+{#- A task normally belongs to a guest. A guest that is still being created has
+    no row yet, so its route passes the task_* values and guest=None instead. -#}
+{% set subject = task_subject if task_subject is defined else guest.name %}
+{% set base_url = task_base_url if task_base_url is defined else '/api/task/' ~ guest.id ~ '/' ~ job.job_type %}
+{% set back_url = task_back_url if task_back_url is defined else '/guests/' ~ guest.id %}
+{% set back_label = task_back_label if task_back_label is defined else 'Back to Guest' %}
+{% block title %}{{ job.label }} — {{ subject }}{% endblock %}
 
 {% block content %}
 <nav aria-label="breadcrumb" class="mb-3">
     <ol class="breadcrumb">
         <li class="breadcrumb-item"><a href="/guests">Guests</a></li>
+        {% if guest %}
         <li class="breadcrumb-item"><a href="/guests/{{ guest.id }}">{{ guest.name }}</a></li>
         <li class="breadcrumb-item active">{{ job.label }}</li>
+        {% else %}
+        <li class="breadcrumb-item active">{{ job.label }} — {{ subject }}</li>
+        {% endif %}
     </ol>
 </nav>
 
@@ -16,7 +26,7 @@
             <div class="card-header d-flex justify-content-between align-items-center">
                 <h5 class="mb-0">
                     <i class="bi bi-arrow-repeat" id="spinIcon"></i>
-                    {{ job.label }} — {{ guest.name }}
+                    {{ job.label }} — {{ subject }}
                 </h5>
                 <span id="statusBadge" class="badge bg-info">Starting...</span>
             </div>
@@ -29,8 +39,8 @@
                     <button id="cancelBtn" class="btn btn-danger btn-sm">
                         <i class="bi bi-x-circle"></i> Cancel
                     </button>
-                    <a href="/guests/{{ guest.id }}" id="backBtn" class="btn btn-secondary btn-sm disabled">
-                        <i class="bi bi-arrow-left"></i> Back to Guest
+                    <a href="{{ back_url }}" id="backBtn" class="btn btn-secondary btn-sm disabled" aria-disabled="true">
+                        <i class="bi bi-arrow-left" id="backBtnIcon"></i> <span id="backBtnLabel">{{ back_label }}</span>
                     </a>
                 </div>
             </div>
@@ -51,9 +61,8 @@
 
     let taskComplete = false;
     const pollInterval = 1500;
-    const guestId = {{ guest.id }};
-    const jobType = '{{ job.job_type }}';
-    const jobLabel = '{{ job.label }}';
+    const baseUrl = {{ base_url|tojson }};
+    const jobLabel = {{ job.label|tojson }};
 
     function setStatus(text, badgeClass, badgeText) {
         statusText.textContent = text;
@@ -73,7 +82,7 @@
         cancelBtn.innerHTML = '<i class="bi bi-hourglass-split"></i> Cancelling\u2026';
         setStatus('Cancellation requested\u2026', 'bg-warning', 'Cancelling\u2026');
         try {
-            await fetch('/api/task/' + guestId + '/' + jobType + '/cancel', {
+            await fetch(baseUrl + '/cancel', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
             });
@@ -86,7 +95,7 @@
         if (taskComplete) return;
 
         try {
-            const resp = await fetch('/api/task/' + guestId + '/' + jobType + '/status', { cache: 'no-store' });
+            const resp = await fetch(baseUrl + '/status', { cache: 'no-store' });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
 
@@ -107,6 +116,13 @@
                 if (data.success) {
                     logEl.textContent += '\n--- ' + jobLabel + ' complete ---\n';
                     setStatus(jobLabel + ' completed successfully!', 'bg-success', 'Complete');
+                    if (data.guest_url) {
+                        // A creation that registered its new guest: lead there.
+                        backBtn.href = data.guest_url;
+                        backBtn.classList.replace('btn-secondary', 'btn-primary');
+                        document.getElementById('backBtnIcon').className = 'bi bi-box-arrow-in-right';
+                        document.getElementById('backBtnLabel').textContent = 'Open the New Guest';
+                    }
                 } else if (data.cancelled) {
                     logEl.textContent += '\n--- ' + jobLabel + ' cancelled ---\n';
                     setStatus(jobLabel + ' was cancelled.', 'bg-warning', 'Cancelled');
