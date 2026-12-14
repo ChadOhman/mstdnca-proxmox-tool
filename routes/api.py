@@ -10,7 +10,13 @@ from flask_login import current_user, login_required
 
 from auth.audit import log_action
 from core.notifier import send_update_notification
-from core.scanner import apt_upgrade_command, scan_guest
+from core.scanner import (
+    DISK_FREE_CMD,
+    apt_upgrade_command,
+    check_guest_disk_space,
+    disk_full_summary,
+    scan_guest,
+)
 from models import Guest, ProxmoxHost, Setting, Tag, db
 
 logger = logging.getLogger(__name__)
@@ -158,6 +164,16 @@ def _run_update_background(app, guest_id, dist_upgrade=False, initiated_by=None)
                                 captured.append(chunk)
                                 job.append(chunk)
 
+                            # A full disk makes apt and dpkg fail in ways that bury
+                            # the cause; say so up front and run nothing.
+                            low_space = check_guest_disk_space(
+                                guest.name, lambda: ssh.execute_sudo(DISK_FREE_CMD, timeout=30)[0]
+                            )
+                            if low_space:
+                                job.append(f"\n[Disk space] {low_space}\n")
+                                job.finish(False)
+                                return
+
                             job.append("$ apt-get update\n")
                             update_code = ssh.execute_sudo_streaming(
                                 "apt-get update", _stream, timeout=120,
@@ -234,6 +250,9 @@ def _run_update_background(app, guest_id, dist_upgrade=False, initiated_by=None)
                                 hint = sudo_auth_failure_hint("".join(captured), credential.username)
                                 if hint:
                                     job.append(f"\n[Hint] {hint}\n")
+                                full = disk_full_summary(guest.name, job.log)
+                                if full:
+                                    job.append(f"\n[Disk full] {full}\n")
                                 job.finish(False)
                                 return
                     except Exception as e:
@@ -256,6 +275,15 @@ def _run_update_background(app, guest_id, dist_upgrade=False, initiated_by=None)
                             break
 
                     if node:
+                        low_space = check_guest_disk_space(
+                            guest.name,
+                            lambda: client.exec_guest_agent(node, guest.vmid, DISK_FREE_CMD, timeout=30)[0],
+                        )
+                        if low_space:
+                            job.append(f"\n[Disk space] {low_space}\n")
+                            job.finish(False)
+                            return
+
                         # Run update + upgrade as a single command to avoid guest agent
                         # channel issues (broken pipe) between sequential exec calls.
                         # Streamed via a log file in the guest: plain guest-exec only
@@ -315,6 +343,9 @@ def _run_update_background(app, guest_id, dist_upgrade=False, initiated_by=None)
                             return
                         else:
                             job.append(f"\n[Agent Error] {err}\n")
+                            full = disk_full_summary(guest.name, job.log)
+                            if full:
+                                job.append(f"\n[Disk full] {full}\n")
                             job.finish(False)
                             return
                     else:
