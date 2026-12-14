@@ -979,6 +979,10 @@ class ProxmoxJob:
         # Optional ``hook(job, client)`` run by the poller, inside its app
         # context, once the task has ended with exit status OK.
         self.on_success = None
+        # Optional ``hook(job, client)`` run once Proxmox reports the task
+        # stopped with anything but OK (including a cancelled task). Not run
+        # when the tool merely loses track of a task that may still finish.
+        self.on_failure = None
         # Set by a create job's hook: the Guest row the new guest was given.
         self.result_guest_id = None
 
@@ -1049,6 +1053,17 @@ def _run_success_hook(job, client):
         )
 
 
+def _run_failure_hook(job, client):
+    """Run a job's on_failure hook; a failing hook is logged and otherwise ignored."""
+    if job.on_failure is None:
+        return
+    try:
+        job.on_failure(job, client)
+    except Exception:
+        logger.exception("Failure hook failed for %s job on %s", job.job_type, job.guest_name)
+        db.session.rollback()
+
+
 def _poll_job(job, job_key):
     """Poll one job's Proxmox task until it stops. Must run inside an app context."""
     from clients.proxmox_api import ProxmoxClient
@@ -1099,6 +1114,7 @@ def _poll_job(job, job_key):
                             job.append("\n[Cancelled by user]\n")
                         else:
                             job.append(f"\nTask failed: {exit_status}\n")
+                        _run_failure_hook(job, client)
                         job.finish(False)
                     return
             except Exception as e:
@@ -1140,14 +1156,18 @@ def start_proxmox_job(guest, job_type, upid, node):
     return job_key
 
 
-def start_create_job(host_id, vmid, name, upid, node, on_success):
-    """Track a guest-creation task. ``on_success(job, client)`` registers the guest."""
+def start_create_job(host_id, vmid, name, upid, node, on_success, on_failure=None):
+    """Track a guest-creation task. ``on_success(job, client)`` registers the guest.
+
+    ``on_failure(job, client)`` runs instead when Proxmox reports the task failed.
+    """
     from flask import current_app
     app = current_app._get_current_object()
 
     job = ProxmoxJob(None, name, "create", upid, node, host_id=host_id)
     job.vmid = vmid
     job.on_success = on_success
+    job.on_failure = on_failure
     with _proxmox_jobs_lock:
         _create_jobs[(host_id, vmid)] = job
 

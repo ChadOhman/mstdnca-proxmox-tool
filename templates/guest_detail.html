@@ -105,6 +105,17 @@
                     <tr><td class="text-muted">Host</td><td>{{ guest.proxmox_host.name if guest.proxmox_host else 'Standalone' }}</td></tr>
                     <tr><td class="text-muted">Connection</td><td>{{ guest.connection_method }}</td></tr>
                     <tr><td class="text-muted">Credential</td><td>{{ guest.credential.name if guest.credential else 'Default' }}</td></tr>
+                    {% if guest.root_credential and guest.root_credential.revealable and current_user.is_admin %}
+                    <tr>
+                        <td class="text-muted">Root password</td>
+                        <td>
+                            {% with reveal_url = url_for('guests.reveal_root_password', guest_id=guest.id), reveal_id = 'guestRoot' %}
+                            {% include "_reveal_password.html" %}
+                            {% endwith %}
+                            <script src="{{ url_for('static', filename='reveal-password.js') }}" defer></script>
+                        </td>
+                    </tr>
+                    {% endif %}
                     <tr><td class="text-muted">Auto-Update</td><td>{{ 'Enabled' if guest.auto_update else 'Disabled' }}</td></tr>
                     <tr>
                         <td class="text-muted">Replication</td>

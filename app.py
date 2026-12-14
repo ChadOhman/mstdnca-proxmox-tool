@@ -129,6 +129,9 @@ def create_app(test_config=None):
 
     with app.app_context():
         db.create_all()
+        # First: the ORM selects these columns whenever it loads a guest or a
+        # credential, which later migrations and the seeders may do.
+        _migrate_root_password_columns()
         _migrate_ipmi_columns()
         _migrate_moderation_columns()
         _migrate_ai_columns()
@@ -605,6 +608,12 @@ def _ensure_guest_vmid_unique_index():
             GUEST_VMID_UNIQUE_INDEX,
             exc_info=True,
         )
+
+
+def _migrate_root_password_columns():
+    """Add the columns behind root passwords saved at container creation."""
+    _add_column_if_missing("credentials", "revealable", "BOOLEAN NOT NULL DEFAULT 0")
+    _add_column_if_missing("guests", "root_credential_id", "INTEGER REFERENCES credentials(id) ON DELETE SET NULL")
 
 
 def _migrate_smcipmi_to_ipmi_exporter():

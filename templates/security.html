@@ -722,6 +722,7 @@
     <!-- ============ CREDENTIALS TAB ============ -->
     {% if current_user.is_super_admin %}
     <div class="tab-pane fade" id="credentialsPane" role="tabpanel" aria-labelledby="credentials-tab" tabindex="0">
+        {% if credentials|selectattr('revealable')|list %}<script src="{{ url_for('static', filename='reveal-password.js') }}" defer></script>{% endif %}
         <div class="card bg-dark">
             <div class="card-header d-flex justify-content-between align-items-center">
                 <h5 class="mb-0">Credentials</h5>
@@ -746,7 +747,17 @@
                         <tbody>
                             {% for cred in credentials %}
                             <tr>
-                                <td>{{ cred.name }}</td>
+                                <td>
+                                    {{ cred.name }}
+                                    {% if cred.revealable %}
+                                    <span class="badge bg-info text-dark ms-1">saved root password</span>
+                                    <div class="mt-1">
+                                        {% with reveal_url = url_for('credentials.reveal', cred_id=cred.id), reveal_id = 'cred' ~ cred.id %}
+                                        {% include "_reveal_password.html" %}
+                                        {% endwith %}
+                                    </div>
+                                    {% endif %}
+                                </td>
                                 <td><code>{{ cred.username }}</code></td>
                                 <td><span class="badge bg-secondary">{{ cred.auth_type }}</span></td>
                                 <td>
@@ -761,12 +772,18 @@
                                     <span class="text-success"><i class="bi bi-star-fill"></i> Default</span>
                                     {% endif %}
                                 </td>
-                                <td>{{ cred.guests|length }} guest(s)</td>
+                                <td>
+                                    {% if cred.revealable %}
+                                        {% for g in cred.root_of_guests %}<a href="{{ url_for('guests.detail', guest_id=g.id) }}">{{ g.name }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="text-muted">No guest in this tool</span>{% endfor %}
+                                    {% else %}
+                                    {{ cred.guests|length }} guest(s)
+                                    {% endif %}
+                                </td>
                                 <td>
                                     <button class="btn btn-sm btn-outline-light" title="Edit" data-bs-toggle="modal" data-bs-target="#editCredModal{{ cred.id }}">
                                         <i class="bi bi-pencil"></i>
                                     </button>
-                                    {% if not cred.is_default %}
+                                    {% if not cred.is_default and not cred.revealable %}
                                     <form method="post" action="/credentials/{{ cred.id }}/set-default" class="d-inline">
                                         <button type="submit" class="btn btn-sm btn-outline-success" title="Set as default">
                                             <i class="bi bi-star"></i>
