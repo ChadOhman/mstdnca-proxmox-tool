@@ -1,7 +1,7 @@
 """Cloudflare Web Analytics: token parsing, the beacon tag, the CSP, and the Settings card."""
 import pytest
 
-from core.analytics import SETTING_KEY, parse_token
+from core.analytics import BEACON_CONNECT_SRC, BEACON_SCRIPT_SRC, SETTING_KEY, parse_token
 from models import AuditLog, Setting
 
 # Shaped like a Cloudflare site token (32 hex chars); not a real one.
@@ -88,8 +88,10 @@ class TestBeaconOn:
 
     def test_csp_allows_the_script_and_its_reporting_host(self, client, analytics_on):
         directives = _directives(client.get("/login"))
-        assert "https://static.cloudflareinsights.com" in directives["script-src"]
-        assert "https://cloudflareinsights.com" in directives["connect-src"]
+        # Each directive is a list of whole source tokens; compare them exactly
+        # (not by substring) so a look-alike host could never satisfy the check.
+        assert any(src == BEACON_SCRIPT_SRC for src in directives["script-src"])
+        assert any(src == BEACON_CONNECT_SRC for src in directives["connect-src"])
         # Nothing else is loosened.
         assert "https:" not in directives["script-src"]
         assert "https:" not in directives["connect-src"]
