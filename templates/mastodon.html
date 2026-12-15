@@ -202,6 +202,22 @@
 
                     <hr class="border-secondary">
 
+                    <h6 class="text-muted">Cloudflare Web Analytics</h6>
+                    <div class="mb-3">
+                        <label class="form-label" for="cfAnalyticsToken">Site token <small class="text-muted">(optional)</small></label>
+                        <input type="text" class="form-control font-monospace" id="cfAnalyticsToken"
+                               name="mastodon_cf_analytics_token" autocomplete="off" spellcheck="false"
+                               value="{{ settings.cf_analytics_token or '' }}"
+                               placeholder="32-character token, or paste the whole snippet">
+                        <div class="form-text">
+                            From <strong>Analytics &amp; Logs &gt; Web Analytics</strong> in the Cloudflare dashboard.
+                            Save it, then use <strong>Apply Web Analytics</strong> to add the beacon to the Mastodon site.
+                            Clearing it does not take the beacon off a checkout it is already applied to.
+                        </div>
+                    </div>
+
+                    <hr class="border-secondary">
+
                     <div class="form-check mb-3">
                         <input type="checkbox" class="form-check-input" name="mastodon_auto_upgrade" id="autoUpgrade" {{ 'checked' if settings.auto_upgrade == 'true' }}>
                         <label class="form-check-label" for="autoUpgrade"><strong>Enable automatic upgrades</strong></label>
@@ -320,6 +336,13 @@
                             title="Apply the Donate link patch to the Mastodon checkout, rebuild the assets and restart mastodon-web">
                         <i class="bi bi-heart"></i> Apply Donate Link
                     </button>
+                    {% if settings.cf_analytics_token %}
+                    <button type="button" class="btn btn-outline-warning" id="analyticsPatchBtn"
+                            onclick="startAnalyticsPatch()"
+                            title="Apply the Cloudflare Web Analytics patch to the Mastodon checkout, check that Mastodon still boots and restart mastodon-web">
+                        <i class="bi bi-graph-up"></i> Apply Web Analytics
+                    </button>
+                    {% endif %}
                     {% endif %}
                     {% if settings.guest_id and settings.db_guest_id %}
                     <button type="button" class="btn btn-outline-secondary" id="preflightBtn"
@@ -398,12 +421,12 @@
                         <code>{{ _app_guest2.name }}</code>{% endif %},
                         <code>{{ _db_guest.name if _db_guest else '(DB guest not set)' }}</code>
                     </li>
-                    <li>Remove the Donate link patch <small class="text-muted">(only if it is applied)</small></li>
+                    <li>Remove the Donate link{% if settings.cf_analytics_token %} and Cloudflare Web Analytics{% endif %} patch{{ 'es' if settings.cf_analytics_token }} <small class="text-muted">(only if applied)</small></li>
                     <li><code>git stash</code> on <code>{{ _app_guest.name if _app_guest else 'app guest' }}</code></li>
                     <li>Swap <code>.env.production</code> to direct PostgreSQL (<code>{{ _db_guest.name if _db_guest else 'DB guest' }}</code>)</li>
                     <li><code>git pull{% if settings.branch %} origin {{ settings.branch }}{% endif %}</code></li>
                     <li><code>git stash pop</code></li>
-                    <li>Reapply the Donate link patch <small class="text-muted">(if it was removed; skipped with a warning if it no longer fits)</small></li>
+                    <li>Reapply what was removed <small class="text-muted">(a patch that no longer fits is skipped with a warning)</small></li>
                     <li><code>bundle install</code></li>
                     <li><code>yarn install --frozen-lockfile</code></li>
                     <li>Pre-deployment DB migrations (<code>SKIP_POST_DEPLOYMENT_MIGRATIONS=true</code>)</li>
@@ -448,29 +471,34 @@
   </div>
 </div>
 
-<!-- Live output modal for "Apply Donate Link" -->
-<div class="modal fade" id="donatePatchModal" tabindex="-1" aria-hidden="true">
+<!-- Live output modals for "Apply Donate Link" and "Apply Web Analytics" -->
+{% for key, icon, title in [
+    ('donatePatch', 'bi-heart', 'Donate link patch'),
+    ('analyticsPatch', 'bi-graph-up', 'Cloudflare Web Analytics patch'),
+] %}
+<div class="modal fade" id="{{ key }}Modal" tabindex="-1" aria-hidden="true">
   <div class="modal-dialog modal-lg modal-dialog-scrollable">
     <div class="modal-content">
       <div class="modal-header">
         <h5 class="modal-title">
-          <i class="bi bi-heart"></i>
-          Donate link patch
-          <span id="donatePatchBadge" class="ms-1"></span>
+          <i class="bi {{ icon }}"></i>
+          {{ title }}
+          <span id="{{ key }}Badge" class="ms-1"></span>
         </h5>
         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
       </div>
       <div class="modal-body">
-        <pre id="donatePatchLog" class="bg-dark text-light p-2 rounded small mb-0"
+        <pre id="{{ key }}Log" class="bg-dark text-light p-2 rounded small mb-0"
              style="max-height:55vh; overflow:auto; white-space:pre-wrap;">Starting…</pre>
       </div>
       <div class="modal-footer">
-        <span id="donatePatchSpinner" class="spinner-border spinner-border-sm text-secondary me-auto" role="status"></span>
+        <span id="{{ key }}Spinner" class="spinner-border spinner-border-sm text-secondary me-auto" role="status"></span>
         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
       </div>
     </div>
   </div>
 </div>
+{% endfor %}
 {% endblock %}
 
 {% block scripts %}
@@ -750,87 +778,104 @@ function startFollow(e) {
     return false;
 }
 
-// ── "Apply Donate Link" live modal ────────────────────────────────────────
-let _donatePatchPoll = null;
+// ── "Apply Donate Link" / "Apply Web Analytics" live modals ───────────────
+// One driver for both patch jobs. `key` prefixes the element ids (<key>Btn,
+// <key>Modal, <key>Log, <key>Badge, <key>Spinner); `url` is the job's route.
+// Returns the function the button calls.
+function _patchJob(key, url, confirmText) {
+    let poll = null;
+    function el(suffix) { return document.getElementById(key + suffix); }
 
-function _setDonatePatchRunning(running) {
-    const btn = document.getElementById('donatePatchBtn');
-    if (btn) btn.disabled = running;
-    document.getElementById('donatePatchSpinner').style.display = running ? '' : 'none';
-}
+    function setRunning(running) {
+        const btn = el('Btn');
+        if (btn) btn.disabled = running;
+        el('Spinner').style.display = running ? '' : 'none';
+    }
 
-function _pollDonatePatch() {
-    const logEl = document.getElementById('donatePatchLog');
-    const badgeEl = document.getElementById('donatePatchBadge');
-    if (_donatePatchPoll) clearInterval(_donatePatchPoll);
-    _donatePatchPoll = setInterval(function() {
-        fetch('/mastodon/donate-patch/status')
+    function pollStatus() {
+        const logEl = el('Log');
+        const badgeEl = el('Badge');
+        if (poll) clearInterval(poll);
+        poll = setInterval(function() {
+            fetch(url + '/status')
+                .then(function(r) { return r.json(); })
+                .then(function(s) {
+                    const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 24;
+                    logEl.textContent = s.log || '(no output yet)';
+                    if (atBottom) logEl.scrollTop = logEl.scrollHeight;
+                    if (!s.running) {
+                        clearInterval(poll); poll = null;
+                        setRunning(false);
+                        badgeEl.innerHTML = s.success
+                            ? '<span class="badge bg-success">Done</span>'
+                            : '<span class="badge bg-danger">Failed</span>';
+                    }
+                })
+                .catch(function() {});
+        }, 1500);
+    }
+
+    function showModal() {
+        el('Badge').innerHTML = '';
+        bootstrap.Modal.getOrCreateInstance(el('Modal')).show();
+    }
+
+    function start() {
+        if (!confirm(confirmText)) return;
+        const logEl = el('Log');
+        const badgeEl = el('Badge');
+        logEl.textContent = 'Starting…';
+        showModal();
+        setRunning(true);
+
+        fetch(url, { method: 'POST' })
+            .then(function(r) { return r.json().then(function(j) { return { ok: r.ok, j: j }; }); })
+            .then(function(res) {
+                if (!res.ok || res.j.error) {
+                    logEl.textContent = 'Error: ' + (res.j.error || 'failed to start');
+                    setRunning(false);
+                    badgeEl.innerHTML = '<span class="badge bg-danger">Failed</span>';
+                    return;
+                }
+                pollStatus();
+            })
+            .catch(function(err) {
+                logEl.textContent = 'Error: ' + err;
+                setRunning(false);
+            });
+    }
+
+    // On page load: reattach to a patch run that is still going.
+    if (el('Btn')) {
+        fetch(url + '/status')
             .then(function(r) { return r.json(); })
             .then(function(s) {
-                const atBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 24;
-                logEl.textContent = s.log || '(no output yet)';
-                if (atBottom) logEl.scrollTop = logEl.scrollHeight;
-                if (!s.running) {
-                    clearInterval(_donatePatchPoll); _donatePatchPoll = null;
-                    _setDonatePatchRunning(false);
-                    badgeEl.innerHTML = s.success
-                        ? '<span class="badge bg-success">Done</span>'
-                        : '<span class="badge bg-danger">Failed</span>';
+                if (s.running) {
+                    el('Log').textContent = s.log || 'Starting…';
+                    showModal();
+                    setRunning(true);
+                    pollStatus();
                 }
             })
             .catch(function() {});
-    }, 1500);
-}
-
-function _showDonatePatchModal() {
-    document.getElementById('donatePatchBadge').innerHTML = '';
-    bootstrap.Modal.getOrCreateInstance(document.getElementById('donatePatchModal')).show();
-}
-
-function startDonatePatch() {
-    const hasGuest2 = {{ 'true' if settings.guest_id_2 else 'false' }};
-    if (!confirm('Apply the Donate link patch to the Mastodon checkout'
-                 + (hasGuest2 ? ' on both app guests' : '') + '?\n\n'
-                 + 'This rebuilds the assets (several minutes) and restarts mastodon-web. '
-                 + 'If the patch is already applied, nothing is changed.')) {
-        return;
     }
-    const logEl = document.getElementById('donatePatchLog');
-    const badgeEl = document.getElementById('donatePatchBadge');
-    logEl.textContent = 'Starting…';
-    _showDonatePatchModal();
-    _setDonatePatchRunning(true);
 
-    fetch('/mastodon/donate-patch', { method: 'POST' })
-        .then(function(r) { return r.json().then(function(j) { return { ok: r.ok, j: j }; }); })
-        .then(function(res) {
-            if (!res.ok || res.j.error) {
-                logEl.textContent = 'Error: ' + (res.j.error || 'failed to start');
-                _setDonatePatchRunning(false);
-                badgeEl.innerHTML = '<span class="badge bg-danger">Failed</span>';
-                return;
-            }
-            _pollDonatePatch();
-        })
-        .catch(function(err) {
-            logEl.textContent = 'Error: ' + err;
-            _setDonatePatchRunning(false);
-        });
+    return start;
 }
 
-// On page load: reattach to a patch run that is still going.
-if (document.getElementById('donatePatchBtn')) {
-    fetch('/mastodon/donate-patch/status')
-        .then(function(r) { return r.json(); })
-        .then(function(s) {
-            if (s.running) {
-                document.getElementById('donatePatchLog').textContent = s.log || 'Starting…';
-                _showDonatePatchModal();
-                _setDonatePatchRunning(true);
-                _pollDonatePatch();
-            }
-        })
-        .catch(function() {});
-}
+const _patchGuests = {{ 'true' if settings.guest_id_2 else 'false' }} ? ' on both app guests' : '';
+
+const _startDonatePatch = _patchJob('donatePatch', '/mastodon/donate-patch',
+    'Apply the Donate link patch to the Mastodon checkout' + _patchGuests + '?\n\n'
+    + 'This rebuilds the assets (several minutes) and restarts mastodon-web. '
+    + 'If the patch is already applied, nothing is changed.');
+function startDonatePatch() { _startDonatePatch(); }
+
+const _startAnalyticsPatch = _patchJob('analyticsPatch', '/mastodon/analytics-patch',
+    'Apply the Cloudflare Web Analytics patch to the Mastodon checkout' + _patchGuests + '?\n\n'
+    + 'This adds the Cloudflare beacon script to every page and allows it in the '
+    + 'Content-Security-Policy, checks that Mastodon still boots (about a minute) and '
+    + 'restarts mastodon-web. If the patch is already applied, nothing is changed.');
+function startAnalyticsPatch() { _startAnalyticsPatch(); }
 </script>
 {% endblock %}

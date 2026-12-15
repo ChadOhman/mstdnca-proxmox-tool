@@ -1,5 +1,6 @@
 """Tests for the Mastodon "Apply Donate Link" patch job (apps/mastodon_patch.py + its routes)."""
 import base64
+import dataclasses
 import importlib.util
 import re
 from unittest.mock import MagicMock, patch
@@ -137,7 +138,7 @@ class TestVendoredPatchFile:
     def test_crlf_checkout_is_normalised(self, tmp_path):
         crlf = tmp_path / "donate.patch"
         crlf.write_bytes(b"diff --git a/x b/x\r\n+line\r\n")
-        with patch.object(mp, "DONATE_PATCH_PATH", crlf):
+        with patch.object(mp, "DONATE_PATCH", dataclasses.replace(mp.DONATE_PATCH, path=crlf)):
             assert base64.b64decode(mp._load_patch_b64()) == b"diff --git a/x b/x\n+line\n"
 
 
