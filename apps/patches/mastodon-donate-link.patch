@@ -1,7 +1,9 @@
 Add a Donate link (https://donate.mstdn.ca) to the Mastodon web interface.
 
-Made against glitch-soc v5.0.0. Adds the link to the sidebar, the collapsed
-sidebar and the footer links, in both the glitch and the vanilla flavour.
+Made against glitch-soc main cb3dd4d086 (2026-12-10). Adds the link to the
+sidebar, the collapsed sidebar and the footer links, in both the glitch and
+the vanilla flavour. In both sidebars it sits just above the Moderation and
+Administration links that staff see.
 
 Apply on the Mastodon host, as the mastodon user, from the Mastodon checkout:
 
@@ -16,23 +18,24 @@ if `--check` reports a conflict, the navigation files changed upstream and
 the patch needs to be remade.
 
 diff --git a/app/javascript/flavours/glitch/features/navigation_panel/collapsed.tsx b/app/javascript/flavours/glitch/features/navigation_panel/collapsed.tsx
-index 67d9d91..5e5095b 100644
+index d1ae5b8..67170ce 100644
 --- a/app/javascript/flavours/glitch/features/navigation_panel/collapsed.tsx
 +++ b/app/javascript/flavours/glitch/features/navigation_panel/collapsed.tsx
-@@ -16,6 +16,7 @@ import {
-   HashIcon,
-   CaretLineLeftIcon,
+@@ -18,6 +18,7 @@ import {
    UserPlusIcon,
+   GavelIcon,
+   ShieldStarIcon,
 +  HeartIcon,
  } from '@phosphor-icons/react';
  
  import { IconButton } from '@/flavours/glitch/components/button';
-@@ -279,6 +280,19 @@ export const CollapsedNavigationPanel: React.FC<{
-             </MenuSection>
+@@ -296,6 +297,21 @@ export const CollapsedNavigationPanel: React.FC<{
            </li>
          )}
-+
-+        <li>
+ 
++        <li
++          className={isManager || isAdmin ? classes.itemWithBottomBorder : ''}
++        >
 +          <MiniNavigationLink
 +            as='a'
 +            href='https://donate.mstdn.ca'
@@ -44,9 +47,10 @@ index 67d9d91..5e5095b 100644
 +            Donate
 +          </MiniNavigationLink>
 +        </li>
-       </ul>
-     </nav>
-   );
++
+         {isManager && (
+           <li>
+             <MiniNavigationLink
 diff --git a/app/javascript/flavours/glitch/features/navigation_panel/footer_links.tsx b/app/javascript/flavours/glitch/features/navigation_panel/footer_links.tsx
 index 6b37cea..179feda 100644
 --- a/app/javascript/flavours/glitch/features/navigation_panel/footer_links.tsx
@@ -64,7 +68,7 @@ index 6b37cea..179feda 100644
        </section>
  
 diff --git a/app/javascript/flavours/glitch/features/navigation_panel/index.tsx b/app/javascript/flavours/glitch/features/navigation_panel/index.tsx
-index 6c085e1..1058b6f 100644
+index a648304..4c441fe 100644
 --- a/app/javascript/flavours/glitch/features/navigation_panel/index.tsx
 +++ b/app/javascript/flavours/glitch/features/navigation_panel/index.tsx
 @@ -10,6 +10,7 @@ import {
@@ -90,27 +94,28 @@ index 6c085e1..1058b6f 100644
 +              Donate
 +            </NavigationLink>
 +
-             {isAdmin && (
+             {isManager && (
                <NavigationLink
                  withDivider
 diff --git a/app/javascript/mastodon/features/navigation_panel/collapsed.tsx b/app/javascript/mastodon/features/navigation_panel/collapsed.tsx
-index dcb5c3e..89425c6 100644
+index c308d98..f02c0ff 100644
 --- a/app/javascript/mastodon/features/navigation_panel/collapsed.tsx
 +++ b/app/javascript/mastodon/features/navigation_panel/collapsed.tsx
-@@ -16,6 +16,7 @@ import {
-   HashIcon,
-   CaretLineLeftIcon,
+@@ -18,6 +18,7 @@ import {
    UserPlusIcon,
+   GavelIcon,
+   ShieldStarIcon,
 +  HeartIcon,
  } from '@phosphor-icons/react';
  
  import { IconButton } from '@/mastodon/components/button';
-@@ -279,6 +280,19 @@ export const CollapsedNavigationPanel: React.FC<{
-             </MenuSection>
+@@ -296,6 +297,21 @@ export const CollapsedNavigationPanel: React.FC<{
            </li>
          )}
-+
-+        <li>
+ 
++        <li
++          className={isManager || isAdmin ? classes.itemWithBottomBorder : ''}
++        >
 +          <MiniNavigationLink
 +            as='a'
 +            href='https://donate.mstdn.ca'
@@ -122,9 +127,10 @@ index dcb5c3e..89425c6 100644
 +            Donate
 +          </MiniNavigationLink>
 +        </li>
-       </ul>
-     </nav>
-   );
++
+         {isManager && (
+           <li>
+             <MiniNavigationLink
 diff --git a/app/javascript/mastodon/features/navigation_panel/footer_links.tsx b/app/javascript/mastodon/features/navigation_panel/footer_links.tsx
 index 3bf3662..9e570d3 100644
 --- a/app/javascript/mastodon/features/navigation_panel/footer_links.tsx
@@ -142,7 +148,7 @@ index 3bf3662..9e570d3 100644
        </section>
  
 diff --git a/app/javascript/mastodon/features/navigation_panel/index.tsx b/app/javascript/mastodon/features/navigation_panel/index.tsx
-index d491a5c..124e9fb 100644
+index 71802ae..3c87b98 100644
 --- a/app/javascript/mastodon/features/navigation_panel/index.tsx
 +++ b/app/javascript/mastodon/features/navigation_panel/index.tsx
 @@ -10,6 +10,7 @@ import {
@@ -168,6 +174,6 @@ index d491a5c..124e9fb 100644
 +              Donate
 +            </NavigationLink>
 +
-             {isAdmin && (
+             {isManager && (
                <NavigationLink
                  withDivider

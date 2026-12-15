@@ -1,8 +1,8 @@
 """
 Apply the vendored "Donate link" patch to the Mastodon checkout.
 
-The patch (apps/patches/mastodon-donate-link.patch, made against glitch-soc
-v5.0.0) adds a Donate link to the Mastodon web interface.  It is an
+The patch (apps/patches/mastodon-donate-link.patch, made against the glitch-soc
+revision in DONATE_PATCH_BASE) adds a Donate link to the Mastodon web interface.  It is an
 uncommitted change in the checkout on the app guest, so it has to be put back
 whenever the working tree is reset; this module does that from the Mastodon
 page: check, apply, rebuild the assets, restart mastodon-web.
@@ -23,6 +23,8 @@ from models import Guest
 logger = logging.getLogger(__name__)
 
 DONATE_PATCH_PATH = Path(__file__).resolve().parent / "patches" / "mastodon-donate-link.patch"
+# The glitch-soc revision the patch was last remade against; the patch header says the same.
+DONATE_PATCH_BASE = "glitch-soc main cb3dd4d086 (2026-12-10)"
 
 _PRECOMPILE_TIMEOUT = 900
 
@@ -148,7 +150,7 @@ def _patch_guest(guest, credential, user, app_dir, encoded, log, prefix=""):
             if code != 0:
                 _log_cmd_output(log, stdout, stderr, code, max_chars=1500)
                 log(f"ERROR: {prefix}the patch does not apply cleanly to {app_dir} (and is not already "
-                    "fully applied). It was made against glitch-soc v5.0.0 — the navigation files have "
+                    f"fully applied). It was made against {DONATE_PATCH_BASE} — the navigation files have "
                     "probably changed upstream and the patch needs to be remade. Nothing was changed.")
                 return FAILED
             log(f"{prefix}Patch applies cleanly.")

@@ -122,6 +122,11 @@ class TestVendoredPatchFile:
         added_links = re.findall(r"^\+.*href='([^']+)'", text, flags=re.MULTILINE)
         assert added_links == ["https://donate.mstdn.ca"] * 6
 
+    def test_patch_header_names_the_revision_the_code_reports(self):
+        # The "does not apply" error quotes DONATE_PATCH_BASE; a remade patch must update both.
+        header = mp.DONATE_PATCH_PATH.read_text(encoding="utf-8").split("diff --git", 1)[0]
+        assert f"Made against {mp.DONATE_PATCH_BASE}." in " ".join(header.split())
+
     def test_payload_is_lf_only_base64_of_the_patch(self):
         decoded = base64.b64decode(mp._load_patch_b64())
         assert b"\r" not in decoded
@@ -174,6 +179,7 @@ class TestRunDonatePatch:
         assert ssh.steps == ["reverse-check", "check"]
         assert "error: patch failed" in log
         assert "does not apply cleanly" in log
+        assert f"made against {mp.DONATE_PATCH_BASE}" in log
         assert "Nothing was changed" in log
 
     def test_low_memory_aborts_before_touching_the_tree(self, app):
