@@ -8,12 +8,25 @@ current app object.
 import inspect
 from unittest.mock import patch
 
-from models import Setting, db
+from models import Guest, Setting, db
+
+_GUEST_NAME = "_test-mastodon-exporter"
 
 
 def _configure_guest(app):
+    """Point the Mastodon setting at a guest that exists.
+
+    The routes check the caller may act on the configured guest before they
+    look at the form, so a missing guest would be refused for that reason and
+    the validation under test would never run.
+    """
     with app.app_context():
-        Setting.set("mastodon_guest_id", "1")
+        guest = Guest.query.filter_by(name=_GUEST_NAME).first()
+        if guest is None:
+            guest = Guest(name=_GUEST_NAME, guest_type="ct", enabled=True)
+            db.session.add(guest)
+            db.session.commit()
+        Setting.set("mastodon_guest_id", str(guest.id))
         db.session.commit()
 
 
