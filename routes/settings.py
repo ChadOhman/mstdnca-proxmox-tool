@@ -115,6 +115,7 @@ def _get_settings_dict():
         "app_auto_update": Setting.get("app_auto_update", "false"),
         "app_update_branch": Setting.get("app_update_branch", ""),
         "github_token": Setting.get("github_token", ""),
+        "cloudflare_analytics_token": Setting.get("cloudflare_analytics_token", ""),
         # Global backup_storage/mode/compress removed; per-tag overrides only
     }
 
@@ -766,6 +767,26 @@ def save_app_update_mode():
                details={"auto_update": auto_update, "branch": update_branch or None})
     db.session.commit()
     flash("Application update settings saved.", "success")
+    return redirect(url_for("settings.index"))
+
+
+@bp.route("/analytics", methods=["POST"])
+def save_analytics():
+    """Turn Cloudflare Web Analytics on (a valid site token) or off (blank)."""
+    from core.analytics import SETTING_KEY, parse_token
+
+    raw = request.form.get("cloudflare_analytics_token", "").strip()
+    token = parse_token(raw)
+    if raw and not token:
+        flash("That is not a Cloudflare Web Analytics token: expected 32 hex characters, "
+              "or the whole snippet from the Cloudflare dashboard.", "error")
+        return redirect(url_for("settings.index"))
+
+    Setting.set(SETTING_KEY, token or "")
+    log_action("settings_analytics_save", "settings", resource_name="cloudflare_analytics",
+               details={"enabled": bool(token)})
+    db.session.commit()
+    flash("Cloudflare Web Analytics enabled." if token else "Cloudflare Web Analytics disabled.", "success")
     return redirect(url_for("settings.index"))
 
 

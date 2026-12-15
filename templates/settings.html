@@ -775,6 +775,36 @@
             </div>
         </div>
 
+        <!-- Cloudflare Web Analytics -->
+        <div class="card bg-dark mt-4">
+            <div class="card-header">
+                <h5 class="mb-0">
+                    <i class="bi bi-graph-up"></i> Cloudflare Web Analytics
+                    {% if settings.cloudflare_analytics_token %}
+                    <span class="badge bg-success ms-2">Active</span>
+                    {% endif %}
+                </h5>
+            </div>
+            <div class="card-body">
+                <form method="post" action="/settings/analytics">
+                    <div class="mb-3">
+                        <label class="form-label" for="cfAnalyticsToken">Site token</label>
+                        <input type="text" class="form-control form-control-sm font-monospace" id="cfAnalyticsToken"
+                               name="cloudflare_analytics_token" autocomplete="off" spellcheck="false"
+                               value="{{ settings.cloudflare_analytics_token or '' }}"
+                               placeholder="32-character token, or paste the whole snippet">
+                        <div class="form-text">
+                            From <strong>Analytics &amp; Logs &gt; Web Analytics</strong> in the Cloudflare dashboard.
+                            When set, every page (including the login page) loads Cloudflare's
+                            <code>beacon.min.js</code>, which reports page URLs and load timings to Cloudflare.
+                            Leave blank to turn it off.
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                </form>
+            </div>
+        </div>
+
         <div class="card bg-dark mt-4">
             <div class="card-header">
                 <h5 class="mb-0"><i class="bi bi-info-circle"></i> Application</h5>

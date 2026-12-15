@@ -1,0 +1,6 @@
+{#- Cloudflare Web Analytics beacon. Renders nothing unless a site token is saved
+    in Settings. Calling cf_beacon_token() also widens this response's CSP. -#}
+{% set _cf_token = cf_beacon_token() %}
+{% if _cf_token %}
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{{ {"token": _cf_token} | tojson }}'></script>
+{% endif %}

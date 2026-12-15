@@ -372,6 +372,12 @@ No subnets are trusted until you enter them — the field starts empty, and `0.0
 
 Requests that arrive through Cloudflare are never eligible for the bypass, regardless of `TRUSTED_PROXY_COUNT`. The presence of `CF-Connecting-IP`, `Cf-Ray`, `Cf-Access-Jwt-Assertion` or the `CF_Authorization` cookie marks a request as external, so a `cloudflared` running on a trusted subnet cannot turn every Cloudflare visitor into an admin session — those visitors fall through to Cloudflare Access or the login page. Forging these markers can only deny a client the bypass, never grant it. If you see the log message "Cloudflare traffic is arriving from a trusted-subnet peer", set `TRUSTED_PROXY_COUNT=1` so audit and rate-limit entries record the real client IP.
 
+## Cloudflare Web Analytics
+
+Optional and off by default. Under **Settings > Cloudflare Web Analytics**, paste the site token (or the whole JS snippet) from **Analytics & Logs > Web Analytics** in the Cloudflare dashboard. Every page, including the login page, then loads Cloudflare's `beacon.min.js`, which reports page URLs and load timings to Cloudflare; the terminal pop-out window does not load it. The Content-Security-Policy allows `static.cloudflareinsights.com` and `cloudflareinsights.com` only on pages that carry the beacon, and only while a token is saved. Clear the field to turn it off.
+
+Cloudflare only records hits for the hostname the token was created for, and browsers behind a DNS or browser ad blocker usually cannot reach the beacon at all.
+
 ## Updating
 
 ### From the Web UI

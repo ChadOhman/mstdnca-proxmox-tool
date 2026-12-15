@@ -13,6 +13,7 @@
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
     <script src="{{ url_for('static', filename='esc.js') }}"></script>
     <script>window.USER_TIMEZONE = {{ user_timezone | tojson }};</script>
+    {% include "_analytics.html" %}
 </head>
 <body>
     <a class="skip-link" href="#main-content">Skip to main content</a>

@@ -349,14 +349,22 @@ def create_app(test_config=None):
         # page render. connect-src pins WebSockets to this host instead of the
         # bare ws:/wss: schemes, which let injected script open a socket to
         # any host (an exfiltration channel the rest of the policy closes).
+        # The Cloudflare Web Analytics hosts are added only to a response that
+        # actually carries the beacon (a token is saved in Settings and the
+        # page includes _analytics.html); everything else keeps the strict list.
         from flask import request as _req
+
+        from core.analytics import BEACON_CONNECT_SRC, BEACON_SCRIPT_SRC, beacon_rendered
         ws_host = _req.host if _req else ""
+        beacon = beacon_rendered()
+        script_extra = f" {BEACON_SCRIPT_SRC}" if beacon else ""
+        connect_extra = f" {BEACON_CONNECT_SRC}" if beacon else ""
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            f"script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net{script_extra}; "
             "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
             "img-src 'self' data: https:; "
-            f"connect-src 'self' ws://{ws_host} wss://{ws_host}; "
+            f"connect-src 'self' ws://{ws_host} wss://{ws_host}{connect_extra}; "
             "font-src 'self' https://cdn.jsdelivr.net https://fonts.gstatic.com; "
             "object-src 'none'; "
             "base-uri 'self';"
@@ -367,12 +375,15 @@ def create_app(test_config=None):
     def inject_globals():
         from flask import session
         from flask_login import current_user
+
+        from core.analytics import beacon_token
         if current_user.is_authenticated:
             return {
                 "safety_mode": session.get("safety_mode", False),
                 "user_timezone": current_user.timezone,
+                "cf_beacon_token": beacon_token,
             }
-        return {"safety_mode": False, "user_timezone": None}
+        return {"safety_mode": False, "user_timezone": None, "cf_beacon_token": beacon_token}
 
     @app.route("/toggle-safety-mode", methods=["POST"])
     def toggle_safety_mode():
