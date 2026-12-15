@@ -1,0 +1,49 @@
+Load Cloudflare Web Analytics on the Mastodon web interface.
+
+Made against glitch-soc main cb3dd4d086 (2026-12-10). Adds Cloudflare's
+beacon script (with the mstdn.ca site token) to the end of <head> in the
+application layout, which every page except embeds and the static error
+pages is rendered in, and allows the beacon's two hosts in the
+Content-Security-Policy: static.cloudflareinsights.com in script-src and
+cloudflareinsights.com in connect-src.
+
+Apply on the Mastodon host, as the mastodon user, from the Mastodon checkout:
+
+    git apply --check cloudflare-analytics.patch
+    git apply cloudflare-analytics.patch
+    systemctl restart mastodon-web        (as root)
+
+No asset build is needed: both files are read by Rails when it starts. Undo
+with `git apply -R cloudflare-analytics.patch` and restart again. The change
+is uncommitted in the checkout, so reapply it after each Mastodon upgrade;
+if `--check` reports a conflict, the layout or the CSP initializer changed
+upstream and the patch needs to be remade.
+
+diff --git a/app/views/layouts/application.html.haml b/app/views/layouts/application.html.haml
+index ae4af78..ccb30f9 100755
+--- a/app/views/layouts/application.html.haml
++++ b/app/views/layouts/application.html.haml
+@@ -42,5 +42,8 @@
+ 
+     = yield :header_tags
+ 
++    -# mstdn.ca: Cloudflare Web Analytics
++    %script{ type: 'module', src: 'https://static.cloudflareinsights.com/beacon.min.js', 'data-cf-beacon': '{"token": "4377eef9b1f242e59735b60ec8a0451c"}' }
++
+   %body{ class: body_classes }
+     = content_for?(:content) ? yield(:content) : yield
+diff --git a/config/initializers/content_security_policy.rb b/config/initializers/content_security_policy.rb
+index b343c37..4e7fed3 100644
+--- a/config/initializers/content_security_policy.rb
++++ b/config/initializers/content_security_policy.rb
+@@ -30,8 +30,8 @@ Rails.application.config.content_security_policy do |p|
+   p.child_src  :self, :blob, assets_host
+   p.worker_src :self, :blob, assets_host
+ 
+-  p.connect_src :self, :data, :blob, *media_hosts, Rails.configuration.x.streaming_api_base_url
+-  p.script_src  :self, assets_host, "'wasm-unsafe-eval'"
++  p.connect_src :self, :data, :blob, *media_hosts, Rails.configuration.x.streaming_api_base_url, 'https://cloudflareinsights.com'
++  p.script_src  :self, assets_host, "'wasm-unsafe-eval'", 'https://static.cloudflareinsights.com'
+   p.frame_src   :self, :https
+   p.style_src   :self, assets_host
+ 

@@ -27,6 +27,7 @@ _upgrade_job = JobTracker()
 _preflight_job = JobTracker()
 _follow_job = JobTracker()
 _donate_patch_job = JobTracker()
+_analytics_patch_job = JobTracker()
 
 logger = logging.getLogger(__name__)
 
@@ -477,41 +478,39 @@ def detect_versions():
     return redirect(url_for("mastodon.upgrade_page"))
 
 
-@bp.route("/donate-patch/status")
-def donate_patch_status():
+def _patch_job_status(job):
     return jsonify({
-        "running": _donate_patch_job["running"],
-        "success": _donate_patch_job["success"],
-        "log": "\n".join(_donate_patch_job["log"]),
+        "running": job["running"],
+        "success": job["success"],
+        "log": "\n".join(job["log"]),
     })
 
 
-@bp.route("/donate-patch", methods=["POST"])
-def donate_patch():
-    """Start a background job that applies the Donate link patch to the Mastodon checkout.
+def _start_patch_job(job, runner_name, audit_action, label):
+    """Start a background job that applies one of the vendored Mastodon patches.
 
-    Applies apps/patches/mastodon-donate-link.patch on the app guest(s), rebuilds
-    the assets and restarts mastodon-web (see apps/mastodon_patch.py).  The log is
-    polled from /donate-patch/status.  Returns JSON {"started": true} or an error.
+    ``runner_name`` is the function in apps/mastodon_patch.py that does the work;
+    it is looked up when the job starts.  The log is polled from the patch's
+    /status route.  Returns JSON {"started": true} or an error.
     """
     from flask import current_app
     from flask_login import current_user
 
-    from apps.mastodon_patch import run_mastodon_donate_patch
+    import apps.mastodon_patch as mastodon_patch
     from apps.utils import acquire_upgrade_lock, release_upgrade_lock
 
     if not Setting.get("mastodon_guest_id", ""):
         return jsonify({"error": "Mastodon app guest not configured."}), 400
 
-    # Shares the upgrade lock: both rewrite the checkout and run the asset
-    # build, so a patch run and an upgrade (manual or scheduled) must not overlap.
+    # Shares the upgrade lock: both rewrite the checkout and restart Mastodon,
+    # so a patch run and an upgrade (manual or scheduled) must not overlap.
     if not acquire_upgrade_lock("mastodon"):
         return jsonify({"error": "A Mastodon upgrade or patch run is already in progress."}), 409
 
-    _donate_patch_job.update({"running": True, "success": None, "log": []})
+    job.update({"running": True, "success": None, "log": []})
 
     def _cb(msg):
-        _donate_patch_job["log"].append(msg)
+        job["log"].append(msg)
 
     _app = current_app._get_current_object()
     # The job outlives the request, so capture who started it for the audit entry.
@@ -521,21 +520,21 @@ def donate_patch():
         ok = False
         try:
             with _app.app_context():
-                ok, _ = run_mastodon_donate_patch(log_callback=_cb)
+                ok, _ = getattr(mastodon_patch, runner_name)(log_callback=_cb)
         except Exception as e:
             _cb(f"FATAL ERROR: {e}")
             ok = False
         finally:
-            _donate_patch_job["running"] = False
-            _donate_patch_job["success"] = ok
+            job["running"] = False
+            job["success"] = ok
             release_upgrade_lock("mastodon")
         try:
             with _app.app_context():
-                log_action("mastodon_donate_patch", "settings", resource_name="mastodon",
+                log_action(audit_action, "settings", resource_name="mastodon",
                            details={"ok": ok, "started_by": started_by}, actor=started_by)
                 db.session.commit()
         except Exception:
-            logger.warning("Could not write the audit entry for the Donate link patch run")
+            logger.warning("Could not write the audit entry for the %s patch run", label)
 
     try:
         import gevent as _gevent
@@ -544,6 +543,39 @@ def donate_patch():
         _threading.Thread(target=_bg, daemon=True).start()
 
     return jsonify({"started": True})
+
+
+@bp.route("/donate-patch/status")
+def donate_patch_status():
+    return _patch_job_status(_donate_patch_job)
+
+
+@bp.route("/donate-patch", methods=["POST"])
+def donate_patch():
+    """Apply the Donate link patch to the Mastodon checkout.
+
+    Applies apps/patches/mastodon-donate-link.patch on the app guest(s), rebuilds
+    the assets and restarts mastodon-web (see apps/mastodon_patch.py).
+    """
+    return _start_patch_job(_donate_patch_job, "run_mastodon_donate_patch",
+                            "mastodon_donate_patch", "Donate link")
+
+
+@bp.route("/analytics-patch/status")
+def analytics_patch_status():
+    return _patch_job_status(_analytics_patch_job)
+
+
+@bp.route("/analytics-patch", methods=["POST"])
+def analytics_patch():
+    """Apply the Cloudflare Web Analytics patch to the Mastodon checkout.
+
+    Applies apps/patches/mastodon-cloudflare-analytics.patch on the app guest(s),
+    checks that Mastodon still boots with it and restarts mastodon-web (see
+    apps/mastodon_patch.py).  No asset build is involved.
+    """
+    return _start_patch_job(_analytics_patch_job, "run_mastodon_analytics_patch",
+                            "mastodon_analytics_patch", "Cloudflare Web Analytics")
 
 
 def _follow_admin_denied():
