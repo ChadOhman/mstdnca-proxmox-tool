@@ -109,7 +109,7 @@ class TestVendoredPatchFile:
         assert f"""'data-cf-beacon': '{{"token": "{PLACEHOLDER}"}}'""" in scripts[0]
 
     def test_no_site_token_is_committed(self):
-        assert mp.ANALYTICS_PATCH.token_placeholder == PLACEHOLDER
+        assert mp.ANALYTICS_PATCH.placeholder == PLACEHOLDER
         assert not re.search(r"\b[0-9a-f]{32}\b", _patch_text())
 
     def test_nothing_is_loaded_from_any_other_host(self):

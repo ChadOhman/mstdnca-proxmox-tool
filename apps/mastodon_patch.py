@@ -64,7 +64,7 @@ class MastodonPatch:
     csp_must_include: tuple = ()
     # Text in the patch file that stands for the Cloudflare site token. A patch
     # with one cannot be used until a token is saved (see analytics_token).
-    token_placeholder: str = ""
+    placeholder: str = ""
 
 
 DONATE_PATCH = MastodonPatch(
@@ -86,7 +86,7 @@ ANALYTICS_PATCH = MastodonPatch(
     done="Cloudflare Web Analytics is in place",
     rebuild_assets=False,
     csp_must_include=("https://static.cloudflareinsights.com", "https://cloudflareinsights.com"),
-    token_placeholder="__CLOUDFLARE_BEACON_TOKEN__",
+    placeholder="__CLOUDFLARE_BEACON_TOKEN__",
 )
 
 # The Cloudflare Web Analytics site token for the Mastodon site. It is public
@@ -146,13 +146,13 @@ def _load_patch_b64(patch=None):
     """
     patch = patch or DONATE_PATCH
     data = patch.path.read_bytes().replace(b"\r\n", b"\n")
-    if patch.token_placeholder:
+    if patch.placeholder:
         token = analytics_token()
         if not token:
             raise PatchNotConfigured(
                 f"no Cloudflare Web Analytics token is saved — enter it under Configuration on the "
                 f"Mastodon page, save, then use '{patch.action}' again")
-        data = data.replace(patch.token_placeholder.encode("ascii"), token.encode("ascii"))
+        data = data.replace(patch.placeholder.encode("ascii"), token.encode("ascii"))
     return base64.b64encode(data).decode("ascii")
 
 
@@ -342,7 +342,7 @@ def _patch_guest(guest, credential, user, app_dir, encoded, log, prefix="", patc
                 log(f"ERROR: {prefix}the patch does not apply cleanly to {app_dir} (and is not already "
                     f"fully applied). It was made against {patch.base} — the {patch.upstream_files} have "
                     "probably changed upstream and the patch needs to be remade. Nothing was changed.")
-                if patch.token_placeholder:
+                if patch.placeholder:
                     log(f"{prefix}If the token was changed since the patch was last applied, that is the "
                         "cause instead: the checkout still carries the patch with the old token. Save the "
                         "old token again, or revert the patched files on the guest, and retry.")
