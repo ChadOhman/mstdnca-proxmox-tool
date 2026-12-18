@@ -45,8 +45,12 @@ _RBENV_PATH = "export PATH=$HOME/.rbenv/bin:$HOME/.rbenv/shims:$PATH"
 _MIGRATE_PGOPTIONS = 'PGOPTIONS="-c statement_timeout=0"'
 
 # Migrations that rebuild materialized views run for far longer than ordinary steps, and an
-# SSH read timeout mid-migration is indistinguishable from a failure. Ten minutes is not enough.
-_MIGRATE_TIMEOUT = 1800
+# SSH read timeout mid-migration is indistinguishable from a failure. Thirty minutes was not
+# enough either: on 2026-12-18 a post-deployment migration that deletes orphaned
+# preview_cards_statuses rows (a sequential scan of the 244 GB statuses table) ran past it. The
+# timeout only closes the SSH channel, so the migration finished on its own while the upgrade
+# was recorded as failed and its final restart was skipped.
+_MIGRATE_TIMEOUT = 4 * 60 * 60
 
 
 # MemAvailable floor (MiB) before the upgrade may start.  The vite asset build
