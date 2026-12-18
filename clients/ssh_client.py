@@ -22,6 +22,11 @@ CHANNEL_READ_TIMEOUT = 0.5
 CHANNEL_POLL_INTERVAL = 0.1
 CHANNEL_MIN_POLL_INTERVAL = 0.002
 _RECV_CHUNK_SIZE = 65536
+# Seconds between SSH keepalive packets.  A command that prints nothing for a
+# long time (a Mastodon migration can sit silent for hours) leaves the TCP
+# connection idle, and a firewall or router between the tool and the guest may
+# drop the idle flow, which would surface as a failed command.
+KEEPALIVE_INTERVAL = 30
 
 
 class _CappedBuffer:
@@ -191,6 +196,9 @@ class SSHClient:
             kwargs["password"] = self.password
 
         self._client.connect(**kwargs)
+        transport = self._client.get_transport()
+        if transport is not None:
+            transport.set_keepalive(KEEPALIVE_INTERVAL)
         return self._client
 
     def _exec_command(self, command, timeout):

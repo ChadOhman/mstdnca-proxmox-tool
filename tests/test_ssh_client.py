@@ -455,6 +455,29 @@ class TestConnect:
 
         assert client._client is mock_raw
 
+    @patch("clients.ssh_client.paramiko.SSHClient")
+    def test_connect_enables_keepalives(self, MockSSH):
+        """A command that stays silent for hours must not leave the connection idle."""
+        from clients.ssh_client import KEEPALIVE_INTERVAL
+
+        mock_raw = MagicMock()
+        MockSSH.return_value = mock_raw
+
+        _make_client(password="pw").connect()
+
+        assert 0 < KEEPALIVE_INTERVAL <= 60
+        mock_raw.get_transport.return_value.set_keepalive.assert_called_once_with(KEEPALIVE_INTERVAL)
+
+    @patch("clients.ssh_client.paramiko.SSHClient")
+    def test_connect_tolerates_missing_transport(self, MockSSH):
+        mock_raw = MagicMock()
+        mock_raw.get_transport.return_value = None
+        MockSSH.return_value = mock_raw
+
+        client = _make_client(password="pw")
+
+        assert client.connect() is mock_raw
+
 
 # ---------------------------------------------------------------------------
 # execute()
